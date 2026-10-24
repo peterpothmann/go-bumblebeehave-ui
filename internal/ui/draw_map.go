@@ -1,0 +1,165 @@
+package ui
+
+import (
+	"fmt"
+	"image/color"
+	"math"
+
+	"github.com/hajimehoshi/ebiten/v2"
+	"github.com/hajimehoshi/ebiten/v2/vector"
+)
+
+// minRadius keeps tiny patches visible and clickable [screen pixels].
+const minRadius = 3
+
+func (g *Game) drawMap(screen *ebiten.Image) {
+	r := g.layout.mapRect
+	fillRect(screen, r, color.RGBA{0x8c, 0x8c, 0x8c, 0xff}) // NetLogo Backgroundcolor 5 (grey)
+	if g.mapImage != nil {
+		b := g.mapImage.Bounds()
+		op := &ebiten.DrawImageOptions{}
+		op.GeoM.Scale(float64(r.Dx())/float64(b.Dx()), float64(r.Dy())/float64(b.Dy()))
+		op.GeoM.Translate(float64(r.Min.X), float64(r.Min.Y))
+		op.ColorScale.Scale(0.5, 0.5, 0.5, 1) // dim the habitats, so the flower patches stand out
+		op.Filter = ebiten.FilterLinear
+		screen.DrawImage(g.mapImage, op)
+	}
+	strokeRect(screen, r, colBorder)
+
+	if g.nest != nil {
+		g.drawRange(screen)
+	}
+
+	day := Day(g.ticks.Ticks)
+	for i := range g.land.Patches {
+		p := &g.land.Patches[i]
+		x, y := g.layout.toScreen(p.X, p.Y)
+		rad := float32(max(p.Radius*g.layout.scale, minRadius))
+		alpha := 1.0
+		if g.nest != nil && !g.land.reachFrom(p, g.nest[0], g.nest[1]).InRange {
+			alpha = 0.25 // out of reach of the test nest
+		}
+		if n := p.layersInFlower(day); n > 0 {
+			frac := float64(n) / float64(len(p.Layers))
+			vector.DrawFilledCircle(screen, float32(x), float32(y), rad, withAlpha(colAccent, (0.2+0.55*frac)*alpha), true)
+		}
+		width := float32(2)
+		if p == g.hover || p == g.selected {
+			width = 4
+			vector.StrokeCircle(screen, float32(x), float32(y), rad+2, 1.5, colText, true)
+		}
+		vector.StrokeCircle(screen, float32(x), float32(y), rad, width, withAlpha(p.Colour, alpha), true)
+	}
+
+	if g.nest != nil {
+		g.drawSearchLines(screen, day)
+	}
+	g.drawLegend(screen)
+	g.drawScaleBar(screen)
+}
+
+// drawRange draws the foraging range around the test nest.
+func (g *Game) drawRange(screen *ebiten.Image) {
+	x, y := g.layout.toScreen(g.nest[0], g.nest[1])
+	rad := float32(g.land.ForagingRangeMax_m * g.land.Scaling * g.layout.scale)
+	vector.DrawFilledCircle(screen, float32(x), float32(y), rad, color.RGBA{0x18, 0x18, 0x18, 0x18}, true)
+	const segments = 90
+	for i := 0; i < segments; i += 2 { // dashed
+		a0 := 2 * math.Pi * float64(i) / segments
+		a1 := 2 * math.Pi * float64(i+1) / segments
+		vector.StrokeLine(screen,
+			float32(x)+rad*float32(math.Cos(a0)), float32(y)+rad*float32(math.Sin(a0)),
+			float32(x)+rad*float32(math.Cos(a1)), float32(y)+rad*float32(math.Sin(a1)), 1.5, colText, true)
+	}
+	drawText(screen, fmt.Sprintf("%.0f m", g.land.ForagingRangeMax_m), faceSmall, float64(x)+4, float64(y)-float64(rad)-20, colText)
+}
+
+// drawSearchLines draws a line from the test nest to the edge of every reachable patch in flower.
+// The stronger the line, the more likely a searching bee finds the patch.
+func (g *Game) drawSearchLines(screen *ebiten.Image, day int) {
+	nx, ny := g.layout.toScreen(g.nest[0], g.nest[1])
+	for i := range g.land.Patches {
+		p := &g.land.Patches[i]
+		re := g.land.reachFrom(p, g.nest[0], g.nest[1])
+		if !re.InRange || p.layersInFlower(day) == 0 || re.Edge_m == 0 {
+			continue
+		}
+		px, py := g.layout.toScreen(p.X, p.Y)
+		d := math.Hypot(px-nx, py-ny)
+		rad := max(p.Radius*g.layout.scale, minRadius)
+		ex, ey := px-(px-nx)/d*rad, py-(py-ny)/d*rad // point on the edge facing the nest
+		strong := p == g.hover || p == g.selected
+		c := withAlpha(colText, 0.15+0.75*re.FindProb)
+		width := float32(1 + 3*re.FindProb)
+		if strong {
+			c, width = colText, width+1
+		}
+		vector.StrokeLine(screen, float32(nx), float32(ny), float32(ex), float32(ey), width, c, true)
+	}
+	vector.DrawFilledCircle(screen, float32(nx), float32(ny), 7, colBee, true)
+	vector.StrokeCircle(screen, float32(nx), float32(ny), 7, 2, colText, true)
+}
+
+// drawLegend draws the habitat colours in the upper left corner of the map.
+func (g *Game) drawLegend(screen *ebiten.Image) {
+	x := float64(g.layout.mapRect.Min.X + 14)
+	y := float64(g.layout.mapRect.Min.Y + 12)
+	for _, h := range g.land.Habitats {
+		vector.StrokeCircle(screen, float32(x+6), float32(y+9), 6, 2, h.Colour, true)
+		drawText(screen, fmt.Sprintf("%s (%d)", prettyName(h.Name), h.Patches), faceSmall, x+18, y, colText)
+		y += 19
+	}
+	y += 4
+	vector.DrawFilledCircle(screen, float32(x+6), float32(y+9), 6, withAlpha(colAccent, 0.75), true)
+	drawText(screen, "in flower today", faceSmall, x+18, y, colText)
+	y += 19
+	if g.nest != nil {
+		vector.DrawFilledCircle(screen, float32(x+6), float32(y+9), 5, colBee, true)
+		drawText(screen, "test nest (double right-click removes it)", faceSmall, x+18, y, colText)
+	}
+}
+
+// drawScaleBar draws a scale bar with a round length in metres.
+func (g *Game) drawScaleBar(screen *ebiten.Image) {
+	pxPerMetre := g.land.Scaling * g.layout.scale
+	if pxPerMetre <= 0 {
+		return
+	}
+	target := 120 / pxPerMetre // metres for about 120 px
+	step := math.Pow(10, math.Floor(math.Log10(target)))
+	for _, f := range []float64{5, 2, 1} {
+		if f*step <= target {
+			step *= f
+			break
+		}
+	}
+	length := step * pxPerMetre
+	x0 := float32(g.layout.mapRect.Min.X + 14)
+	y0 := float32(g.layout.mapRect.Max.Y - 18)
+	vector.StrokeLine(screen, x0, y0, x0+float32(length), y0, 2, colText, false)
+	vector.StrokeLine(screen, x0, y0-5, x0, y0+1, 2, colText, false)
+	vector.StrokeLine(screen, x0+float32(length), y0-5, x0+float32(length), y0+1, 2, colText, false)
+	label := fmt.Sprintf("%.0f m", step)
+	if step >= 1000 {
+		label = fmt.Sprintf("%.0f km", step/1000)
+	}
+	drawText(screen, label, faceSmall, float64(x0), float64(y0)-22, colText)
+}
+
+// patchAt returns the smallest flower patch under the screen position, or nil.
+func (g *Game) patchAt(sx, sy float64) *flowerPatch {
+	if g.land == nil {
+		return nil
+	}
+	var best *flowerPatch
+	bestR := math.Inf(1)
+	for i := range g.land.Patches {
+		p := &g.land.Patches[i]
+		x, y := g.layout.toScreen(p.X, p.Y)
+		rad := max(p.Radius*g.layout.scale, minRadius) + 2
+		if math.Hypot(sx-x, sy-y) <= rad && rad < bestR {
+			best, bestR = p, rad
+		}
+	}
+	return best
+}
