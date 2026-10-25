@@ -2,8 +2,10 @@ package ui
 
 import (
 	"fmt"
+	"image"
 	"image/color"
 	"math"
+	"slices"
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/vector"
@@ -32,7 +34,7 @@ func (g *Game) drawMap(full *ebiten.Image) {
 		x, y := g.layout.toScreen(g.nest[0], g.nest[1])
 		g.drawRange(screen, x, y)
 	}
-	hc := g.hoverColony
+	hc := g.focusColony()
 	if hc != nil {
 		x, y := g.layout.toScreen(hc.X, hc.Y)
 		g.drawRange(screen, x, y)
@@ -47,7 +49,7 @@ func (g *Game) drawMap(full *ebiten.Image) {
 			alpha = 0.25 // out of reach of the test nest
 		}
 		if hc != nil && !hc.Flowers[p.Entity] {
-			alpha = 0.25 // not in flower within the range of the colony under the mouse
+			alpha = 0.25 // not in flower within the range of the colony under the mouse or selected
 		}
 		if n := p.layersInFlower(g.model); n > 0 {
 			frac := float64(n) / float64(len(p.Layers))
@@ -94,12 +96,47 @@ func (g *Game) drawColonies(screen *ebiten.Image) {
 			vector.StrokeCircle(screen, float32(x), float32(y), float32(r+5), 2, colAccent, true)
 		}
 		edge := colBackground
-		if c == g.hoverColony {
+		if c == g.hoverColony || g.isSelected(c.Who) {
 			edge = colText
 			vector.StrokeCircle(screen, float32(x), float32(y), float32(r+5), 2.5, colText, true)
 		}
-		drawHex(screen, x, y, r, colNest, edge)
+		if c.CuckooQueen {
+			vector.StrokeCircle(screen, float32(x), float32(y), float32(r+2.5), 2, colCuckoo, true)
+		}
+		drawHex(screen, x, y, r, g.colonyColour(c.Species), edge)
+		if c.CuckooQueen {
+			vector.DrawFilledCircle(screen, float32(x), float32(y), float32(max(2, r*0.4)), colCuckoo, true)
+		}
 	}
+}
+
+// colonyColour is the fill of a colony on the map: the colour of its species.
+func (g *Game) colonyColour(species string) color.RGBA {
+	if c, ok := g.speciesColour[species]; ok {
+		return c
+	}
+	return colNest
+}
+
+// focusColony is the colony whose range and patches the map shows: the one under the mouse, else the selected
+// one while it lives.
+func (g *Game) focusColony() *colonyView {
+	if g.hoverColony != nil {
+		return g.hoverColony
+	}
+	if g.selColony == nil || g.selColony.Died != 0 {
+		return nil
+	}
+	for i := range g.snap.Colonies {
+		if g.snap.Colonies[i].Who == g.selColony.Last.Who {
+			return &g.snap.Colonies[i]
+		}
+	}
+	return nil
+}
+
+func (g *Game) isSelected(who int64) bool {
+	return g.selColony != nil && g.selColony.Last.Who == who
 }
 
 // drawKnownPatches draws a line from the colony under the mouse to every flower patch its bees know as a
@@ -221,7 +258,17 @@ func (g *Game) drawLegend(screen *ebiten.Image) {
 	if len(g.snap.Badgers) > 0 {
 		rows++
 	}
-	vector.DrawFilledRect(screen, float32(x-8), float32(y-6), 290, float32(rows*19+16), withAlpha(colPanel, 0.85), false)
+	species := g.legendSpecies()
+	rows += len(species)
+	cuckoos := g.snap.Bees.Cuckoos+g.snap.Bees.CuckooSearching > 0
+	if cuckoos {
+		rows++
+	}
+	box := image.Rect(int(x-8), int(y-6), int(x-8)+340, int(y-6)+rows*19+16)
+	if image.Pt(ebiten.CursorPosition()).In(box) {
+		return // hidden while the mouse is on it, so the colonies and patches below can be reached
+	}
+	fillRect(screen, box, withAlpha(colPanel, 0.85))
 	for _, h := range g.land.Habitats {
 		vector.StrokeCircle(screen, float32(x+6), float32(y+9), 6, 2, h.Colour, true)
 		drawText(screen, fmt.Sprintf("%s (%d)", prettyName(h.Name), h.Patches), faceSmall, x+18, y, colText)
@@ -232,8 +279,20 @@ func (g *Game) drawLegend(screen *ebiten.Image) {
 	drawText(screen, "in flower today", faceSmall, x+18, y, colText)
 	y += 19
 	drawHex(screen, x+6, y+9, 5, colNest, colBackground)
-	drawText(screen, fmt.Sprintf("colony (%d), larger with more bees", len(g.snap.Colonies)), faceSmall, x+18, y, colText)
+	drawText(screen, fmt.Sprintf("colony (%d), larger with more bees, click to follow it", len(g.snap.Colonies)), faceSmall, x+18, y, colText)
 	y += 19
+	for _, s := range species {
+		drawHex(screen, x+18, y+9, 5, g.colonyColour(s), colBackground)
+		drawText(screen, prettyName(s), faceSmall, x+30, y, colText)
+		y += 19
+	}
+	if cuckoos {
+		drawHex(screen, x+6, y+9, 5, colNest, colBackground)
+		vector.DrawFilledCircle(screen, float32(x+6), float32(y+9), 2, colCuckoo, true)
+		vector.StrokeCircle(screen, float32(x+6), float32(y+9), 7, 1.5, colCuckoo, true)
+		drawText(screen, "colony with a cuckoo bee queen", faceSmall, x+18, y, colText)
+		y += 19
+	}
 	if len(g.snap.Badgers) > 0 {
 		drawBadger(screen, x+6, y+9)
 		drawText(screen, fmt.Sprintf("badger (%d) and the range it digs in", len(g.snap.Badgers)), faceSmall, x+18, y, colText)
@@ -243,6 +302,19 @@ func (g *Game) drawLegend(screen *ebiten.Image) {
 		vector.DrawFilledCircle(screen, float32(x+6), float32(y+9), 5, colBee, true)
 		drawText(screen, "test nest (double right-click removes it)", faceSmall, x+18, y, colText)
 	}
+}
+
+// legendSpecies returns the species with their own colony colour, if there is more than one.
+func (g *Game) legendSpecies() []string {
+	if len(g.speciesColour) < 2 {
+		return nil
+	}
+	out := []string{}
+	for s := range g.speciesColour {
+		out = append(out, s)
+	}
+	slices.Sort(out)
+	return out
 }
 
 // drawScaleBar draws a scale bar with a round length in metres.

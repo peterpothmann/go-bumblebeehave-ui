@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
+	"math"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,10 +27,11 @@ import (
 
 // Config holds the command line settings.
 type Config struct {
-	Dir           string // directory of the NetLogo input files
-	ParameterFile string // relative to Dir
-	Seed          int64  // NetLogo RAND_SEED, 0 means random
-	MaxTicks      int    // <= 0 means no limit
+	Dir      string // directory of the NetLogo input files
+	Scenario string // key of the scenario, e.g. "example"
+	Import   string // parameter file to import at the start, "" for none
+	Seed     int64  // NetLogo RAND_SEED, 0 means random
+	MaxTicks int    // <= 0 means no limit
 
 	Screenshot     string // if set, save a screenshot to this file and exit
 	ScreenshotDays int    // days to simulate before the screenshot
@@ -37,23 +41,26 @@ type Config struct {
 const doubleClick = 400 * time.Millisecond
 
 // speeds are the selectable simulation speeds in days per second.
-var speeds = []float64{1, 2, 5, 10, 20, 50, 100, 365}
+var speeds = []float64{0.5, 1, 2, 5, 10, 20, 50, 100, 365}
 
 // Game is the ebiten.Game of the UI. It owns one model run.
 type Game struct {
 	cfg Config
 
-	app       *app.App
-	ticks     *globals.Ticks
-	world     *params.World
-	land      *landscape
-	model     *modelState
-	hist      history
-	snap      snapshot // model state at the end of the day
-	finished  bool
-	runErr    error
-	mapImage  *ebiten.Image
-	mapSource string
+	app           *app.App
+	ticks         *globals.Ticks
+	world         *params.World
+	land          *landscape
+	model         *modelState
+	hist          history
+	snap          snapshot                 // model state at the end of the day
+	colHist       map[int64]*colonyHistory // by colony who, also for dead colonies
+	speciesColour map[string]color.RGBA
+	seasons       []season
+	finished      bool
+	runErr        error
+	mapImage      *ebiten.Image
+	mapSource     string
 
 	paused  bool
 	speed   int     // index into speeds
@@ -68,6 +75,20 @@ type Game struct {
 	lastRightClick time.Time
 	buttons        []button
 
+	// Parameters panel
+	tab          int                  // 0: model output, 1: parameters
+	scenario     int                  // index into scenarios
+	defaults     params.ParameterFile // the values of the scenario's parameter file
+	file         params.ParameterFile // with the changes of the panel, used by every new run
+	startSeed    int64                // the seed given at the start, 0 for random
+	seedRandom   bool                 // the UI draws the seed: once at the start and for every "New run"
+	imported     string               // name of the imported parameter file, "" if none
+	importErr    string
+	speciesNames []string
+	edit         *textEdit
+	selColony    *colonyHistory // clicked colony, nil if none
+	paramScroll  float64
+
 	explain     *exec.Cmd   // process of the explanation window
 	explainOpen atomic.Bool // true while the explanation window is open
 
@@ -77,11 +98,31 @@ type Game struct {
 
 // Run opens the window and blocks until it is closed.
 func Run(cfg Config) error {
-	g := &Game{cfg: cfg, paused: true, speed: 3}
+	g := &Game{cfg: cfg, paused: true, speed: 3, startSeed: cfg.Seed, seedRandom: cfg.Seed == 0}
+	if g.seedRandom {
+		g.cfg.Seed = drawSeed()
+	}
+	i, err := scenarioIndex(cfg.Scenario)
+	if err != nil {
+		return err
+	}
+	if err := g.setScenario(i); err != nil {
+		return err
+	}
+	if cfg.Import != "" {
+		f, err := os.Open(cfg.Import)
+		if err != nil {
+			return err
+		}
+		err = g.importParameterFile(filepath.Base(cfg.Import), f)
+		f.Close()
+		if err != nil {
+			return err
+		}
+	}
 	if err := g.newRun(); err != nil {
 		return err
 	}
-	g.loadMapImage()
 	for range cfg.ScreenshotDays {
 		g.step()
 	}
@@ -89,7 +130,7 @@ func Run(cfg Config) error {
 	ebiten.SetWindowTitle("gobees")
 	ebiten.SetWindowSize(1440, 860)
 	ebiten.SetWindowResizingMode(ebiten.WindowResizingModeEnabled)
-	err := ebiten.RunGame(g)
+	err = ebiten.RunGame(g)
 	if g.explainOpen.Load() {
 		_ = g.explain.Process.Kill()
 	}
@@ -134,12 +175,9 @@ func (g *Game) newRun() (err error) {
 	p := params.Default()
 	p.WorkingDirectory.Path = g.cfg.Dir
 	p.Interface.RAND_SEED = float64(g.cfg.Seed)
+	p.Interface.MyMap = scenarios[g.scenario].Map
 	p.Termination.MaxTicks = g.cfg.MaxTicks
-	file, err := params.ReadParameterFile(filepath.Join(g.cfg.Dir, g.cfg.ParameterFile))
-	if err != nil {
-		return err
-	}
-	p.File = file
+	p.File = g.file
 
 	a := model.Default(p, nil)
 	a.Initialize()
@@ -147,22 +185,30 @@ func (g *Game) newRun() (err error) {
 	g.app = a
 	g.ticks = ecs.GetResource[globals.Ticks](a.World)
 	g.world = ecs.GetResource[params.World](a.World)
-	g.mapSource = filepath.Join(g.cfg.Dir, ecs.GetResource[params.Interface](a.World).MyMap)
+	if src := filepath.Join(g.cfg.Dir, ecs.GetResource[params.Interface](a.World).MyMap); src != g.mapSource {
+		g.mapSource = src
+		g.loadMapImage()
+	}
 	g.land = newLandscape(a.World, g.cfg.Dir)
 	g.model = newModel(a.World)
 	g.hist = history{}
+	g.colHist = map[int64]*colonyHistory{}
+	g.speciesColour = speciesColours(a.World)
+	g.seasons = speciesSeasons(a.World)
 	g.snap = g.model.read()
 	g.hist.record(&g.snap, g.model)
+	recordColonies(g.colHist, &g.snap, g.ticks.Ticks)
 	g.finished = false
 	g.runErr = nil
 	g.pending = 0
-	g.hover, g.selected = nil, nil
+	g.hover, g.selected, g.selColony = nil, nil, nil
 	return nil
 }
 
 // loadMapImage loads the map image as background. NetLogo: import-pcolors MyMap [FSRC-01].
 // Without the image, the map stays grey, as in NetLogo.
 func (g *Game) loadMapImage() {
+	g.mapImage = nil
 	f, err := os.Open(g.mapSource)
 	if err != nil {
 		return
@@ -197,6 +243,7 @@ func (g *Game) step() {
 	}
 	g.snap = g.model.read()
 	g.hist.record(&g.snap, g.model)
+	recordColonies(g.colHist, &g.snap, g.ticks.Ticks)
 }
 
 func (g *Game) Update() error {
@@ -209,11 +256,7 @@ func (g *Game) Update() error {
 	g.handleInput()
 
 	if !g.paused && !g.finished {
-		g.pending += speeds[g.speed] / float64(ebiten.TPS())
-		for g.pending >= 1 && !g.finished {
-			g.step()
-			g.pending--
-		}
+		g.advance()
 	}
 	if g.finished {
 		g.paused = true
@@ -221,12 +264,37 @@ func (g *Game) Update() error {
 	return nil
 }
 
+// advance simulates the days that are due in this frame at the selected speed.
+func (g *Game) advance() {
+	g.pending += speeds[g.speed] / float64(ebiten.TPS())
+	for g.pending >= 1 && !g.finished {
+		g.step()
+		g.pending--
+	}
+}
+
 func (g *Game) handleInput() {
+	g.handleDrop()
+	if !g.handleTextEdit() {
+		g.handleKeys()
+	}
+	if _, dy := ebiten.Wheel(); dy != 0 && g.tab == 1 {
+		g.paramScroll -= dy * 3 * rowH
+	}
+	g.handleMouse()
+}
+
+func (g *Game) handleKeys() {
 	if inpututil.IsKeyJustPressed(ebiten.KeySpace) {
 		g.togglePause()
 	}
-	if inpututil.IsKeyJustPressed(ebiten.KeyRight) {
+	// → simulates one day. Held down, it runs at the selected speed after a short delay, until it is released.
+	switch d := inpututil.KeyPressDuration(ebiten.KeyRight); {
+	case d == 1:
 		g.stepOnce()
+	case d > 15:
+		g.paused = true
+		g.advance()
 	}
 	if inpututil.IsKeyJustPressed(ebiten.KeyUp) {
 		g.faster()
@@ -238,9 +306,11 @@ func (g *Game) handleInput() {
 		g.reset()
 	}
 	if inpututil.IsKeyJustPressed(ebiten.KeyEscape) {
-		g.selected, g.nest = nil, nil
+		g.selected, g.nest, g.selColony = nil, nil, nil
 	}
+}
 
+func (g *Game) handleMouse() {
 	mx, my := ebiten.CursorPosition()
 	g.hoverColony = g.colonyAt(float64(mx), float64(my))
 	g.hover = nil
@@ -250,12 +320,19 @@ func (g *Game) handleInput() {
 	if inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft) {
 		for _, b := range g.buttons {
 			if b.contains(mx, my) {
+				if g.edit != nil && b.editKey != g.edit.key {
+					g.edit = nil // a click elsewhere cancels typing
+				}
 				b.action()
 				return
 			}
 		}
+		g.edit = nil
 		if image.Pt(mx, my).In(g.layout.mapRect) {
-			g.selected = g.hover
+			g.selected, g.selColony = g.hover, nil
+			if g.hoverColony != nil {
+				g.selColony = g.colHist[g.hoverColony.Who]
+			}
 		}
 	}
 	// Right-click places the test nest. A double right-click removes it.
@@ -285,12 +362,26 @@ func (g *Game) stepOnce() {
 func (g *Game) faster() { g.speed = min(g.speed+1, len(speeds)-1) }
 func (g *Game) slower() { g.speed = max(g.speed-1, 0) }
 
+// reset starts a new run ("New run", R). With a drawn seed, it draws a new one.
 func (g *Game) reset() {
+	if g.seedRandom {
+		g.cfg.Seed = drawSeed()
+	}
+	g.restart()
+}
+
+// restart starts a new run with the same seed, e.g. after a parameter change: the landscape stays the same.
+func (g *Game) restart() {
 	if err := g.newRun(); err != nil {
 		g.runErr = err
 		g.finished = true
 	}
 	g.paused = true
+}
+
+// drawSeed returns a random seed for RAND_SEED.
+func drawSeed() int64 {
+	return rand.Int64N(math.MaxInt32) + 1
 }
 
 func (g *Game) Layout(outsideWidth, outsideHeight int) (int, int) {

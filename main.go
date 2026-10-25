@@ -10,7 +10,8 @@ import (
 
 func main() {
 	dir := flag.String("dir", "../gobees/netlogo", "directory of the NetLogo input files")
-	file := flag.String("p", "_SYSTEM_Example_Farm_Parameters.csv", "parameter file, relative to -dir")
+	scenario := flag.String("scenario", "example", "scenario: example (example farm) or sussex")
+	imp := flag.String("import", "", "parameter file to import at the start, as when dropped onto the window")
 	seed := flag.Int64("seed", 0, "random seed, 0 means random (NetLogo: RAND_SEED)")
 	days := flag.Int("days", 365, "maximum number of days to run, <= 0 means no limit")
 	shot := flag.String("screenshot", "", "save a screenshot to this PNG file after -shotdays days and exit")
@@ -27,7 +28,7 @@ func main() {
 		return
 	}
 
-	cfg := ui.Config{Dir: *dir, ParameterFile: *file, Seed: *seed, MaxTicks: *days,
+	cfg := ui.Config{Dir: *dir, Scenario: *scenario, Import: *imp, Seed: *seed, MaxTicks: *days,
 		Screenshot: *shot, ScreenshotDays: *shotDays}
 	if err := ui.Run(cfg); err != nil {
 		log.Fatal(err)

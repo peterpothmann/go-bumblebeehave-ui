@@ -17,12 +17,25 @@ gobees is translated step by step. The UI shows what is translated so far:
     `KnownMasterpatchesPollenList`). The more bees know a patch, the stronger the line,
   * its brood, adults and stores, and its life so far: foundation, first workers, young queens, male eggs and the
     competition point, sorted by date.
-* **Badgers (model output):** shown with the 735 m range in which they dig up colonies, if the parameter file
-  creates badgers.
+
+  Click a colony to follow it: the plots then show this colony since its foundation, with its events as vertical
+  lines. A colony that dies disappears from the map; its plots stay until the selection is cleared. `Esc` or a click on the map returns to all colonies. With more than one species, each
+  species has its own colour.
+* **Cuckoo bumblebees (Psithyrus, model output):** a colony with a cuckoo bee queen in its nest has a violet ring and
+  dot. Cuckoo bees in a colony, their brood included, are counted apart from the colony's own bees.
+* **Badgers (model output):** shown with the 735 m range in which they dig up colonies, if the run creates badgers
+  (`N_Badgers`).
 * **Model output per day,** counted by the UI at the end of each day: nectar and pollen available in the
   landscape; queens hibernating, queens searching a nest and colonies; eggs, larvae and pupae; workers, males and
-  queens in colonies; energy and pollen stores of all colonies and the foraging trips of the day. "In flower today"
+  queens in colonies; energy and pollen stores of all colonies and the foraging trips of the day. Vertical lines
+  mark every year when the queens of each species emerge on average (E) and when their season ends (S, `SeasonStop`). "In flower today"
   on the map is read from the model state as well.
+* **Scenarios and parameters:** two scenarios, the example farm and Sussex, each a map with its default parameter
+  values. "Change scenario" in the parameters tab changes the map and sets all values back to the defaults of the new
+  scenario. The tab shows the random seed, the initial queens per species and the 27 model parameters. Point at a
+  parameter for its description. Every change starts a new run. Changed values are yellow, "Back to defaults" sets
+  the defaults of the scenario again. To import a parameter file, drag it onto the window: its values replace the
+  current ones, the map stays.
 * **Map:** the map image with one circle per flower patch. The model knows only the position and area of a
   patch, not its shape, so each patch is a circle of the same area. The outline has the habitat colour of the map,
   the yellow fill shows how many of its plant species are in flower today.
@@ -63,13 +76,21 @@ Options:
 | Flag             | Default                               | Meaning                                                                                                 |
 | ---------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | `-dir`           | `../gobees/netlogo`                   | directory of the NetLogo input files                                                                    |
-| `-p`             | `_SYSTEM_Example_Farm_Parameters.csv` | parameter file, relative to `-dir`                                                                      |
-| `-seed`          | `0`                                   | random seed, 0 means random (NetLogo: `RAND_SEED`)                                                      |
+| `-scenario`      | `example`                             | scenario: `example` (example farm) or `sussex`                                                          |
+| `-import`        |                                       | parameter file to import at the start, as when dropped onto the window                                  |
+| `-seed`          | `0`                                   | random seed (NetLogo: `RAND_SEED`), 0: the UI draws one, keeps it for parameter changes and draws a new one for every new run |
 | `-days`          | `365`                                 | maximum number of days, <= 0 means no limit                                                             |
 | `-screenshot`    |                                       | save a screenshot to this PNG file and exit                                                             |
 | `-shotdays`      | `0`                                   | days to simulate before the screenshot                                                                  |
 | `-explain`       | `false`                               | open only the "How the model works" window                                                              |
 | `-view`, `-warm` | `0`                                   | with `-explain -screenshot`: view (0 = a year, 1 = a day) and seconds of animation before the screenshot |
 
-Controls: `Space` play/pause, `→` one day, `↑`/`↓` speed, `R` new run, `Esc` clear selection and test nest.
-Mouse: point at or click a patch, right-click to place a test nest, double right-click to remove it.
+Controls: `Space` play/pause, `→` one day (held down: runs at the selected speed until released), `↑`/`↓` speed, `R` new run, `Esc` clear selection and test nest.
+Mouse: point at or click a patch, click a colony to follow it, right-click to place a test nest, double right-click
+to remove it, mouse wheel to scroll the parameters, drop a parameter file onto the window to import it.
+
+## Development
+
+The descriptions in the parameters tab are the doc comments of `params.ParameterFile` in gobees. When gobees
+changes them, run `go generate ./...`, which rewrites `internal/ui/paramdocs_gen.go`. `go test ./...` fails when
+parameters were added, removed or renamed in gobees and the file was not regenerated.

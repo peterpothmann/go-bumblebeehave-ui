@@ -26,6 +26,7 @@ var (
 	colBee        = color.RGBA{0xe8, 0x7a, 0x5d, 0xff} // bee species
 	colError      = color.RGBA{0xff, 0x6b, 0x6b, 0xff}
 	colBadger     = color.RGBA{0x30, 0x30, 0x30, 0xff}
+	colCuckoo     = color.RGBA{0xe0, 0x50, 0xe0, 0xff} // cuckoo bumblebees (Psithyrus)
 	colBrood      = color.RGBA{0xf0, 0xe6, 0xc8, 0xff} // eggs
 	colLarva      = color.RGBA{0xb8, 0xd8, 0x8a, 0xff}
 	colPupa       = color.RGBA{0xa8, 0x8a, 0xd8, 0xff}
@@ -144,13 +145,18 @@ func (l *layout) fromScreen(sx, sy float64) (float64, float64) {
 
 // button is a clickable rectangle in the panel.
 type button struct {
-	rect   image.Rectangle
-	label  string
-	action func()
+	rect    image.Rectangle
+	label   string
+	action  func()
+	editKey string // the value box of this parameter, "" for other buttons
 }
 
 func (b *button) contains(x, y int) bool { return image.Pt(x, y).In(b.rect) }
 
 func textMeasure(s string) (float64, float64) {
 	return text.Measure(s, faceNormal, 0)
+}
+
+func measureFace(s string, face *text.GoTextFace) (float64, float64) {
+	return text.Measure(s, face, 0)
 }

@@ -24,7 +24,7 @@ func (g *Game) drawPanel(screen *ebiten.Image) {
 	y := float64(r.Min.Y + pad)
 
 	drawText(screen, "gobees", faceTitle, x, y, colText)
-	drawText(screen, "BEE-STEWARD in Go", faceSmall, x+86, y+8, colMuted)
+	drawText(screen, "BEE-STEWARD in Go · "+scenarios[g.scenario].Name, faceSmall, x+86, y+8, colMuted)
 	titleY := y
 	y += 36
 
@@ -51,21 +51,59 @@ func (g *Game) drawPanel(screen *ebiten.Image) {
 	if g.runErr != nil {
 		y += drawText(screen, wrap(g.runErr.Error(), faceSmall, w), faceSmall, x, y, colError) + 8
 	}
-	y += 10
+	y = g.drawTabs(screen, x, y, w) + 12
 
-	y = g.drawSeries(screen, x, y, w)
-	y += 14
-	switch {
-	case g.hoverColony != nil:
-		y = g.drawColonyInfo(screen, x, y, w, g.hoverColony)
-	default:
-		y = g.drawPatchInfo(screen, x, y, w)
-	}
-
-	help := "Space play/pause · → one day · ↑↓ speed · R new run · click: keep patch · right-click: test nest · double right-click or Esc: remove"
+	help := "Space play/pause · → one day (hold: more) · ↑↓ speed · R new run · click: keep patch or follow colony · right-click: test nest · double right-click or Esc: remove"
 	help = wrap(help, faceSmall, w)
 	lines := float64(strings.Count(help, "\n") + 1)
-	drawText(screen, help, faceSmall, x, float64(r.Max.Y-pad)-lines*faceSmall.Size*1.35, colMuted)
+	helpY := float64(r.Max.Y-pad) - lines*faceSmall.Size*1.35
+	drawText(screen, help, faceSmall, x, helpY, colMuted)
+
+	if g.tab == 1 {
+		g.drawParams(screen, x, y, w, helpY-10)
+		return
+	}
+	if g.selColony != nil {
+		y = g.drawColonySeries(screen, x, y, w, g.selColony)
+	} else {
+		y = g.drawSeries(screen, x, y, w)
+	}
+	y += 14
+	info := screen.SubImage(image.Rect(r.Min.X, int(y), r.Max.X, int(helpY-6))).(*ebiten.Image) // stop above the help
+	switch {
+	case g.hoverColony != nil:
+		g.drawColonyInfo(info, x, y, w, g.hoverColony)
+	case g.selColony != nil:
+		g.drawColonyInfo(info, x, y, w, &g.selColony.Last)
+	default:
+		g.drawPatchInfo(info, x, y, w)
+	}
+}
+
+// drawTabs draws the tabs "Model output" and "Parameters".
+func (g *Game) drawTabs(screen *ebiten.Image, x, y, w float64) float64 {
+	labels := []string{"Model output", "Parameters"}
+	if n := g.changedParams(); n > 0 {
+		labels[1] = fmt.Sprintf("Parameters (%d changed)", n)
+	}
+	tw := w / float64(len(labels))
+	mx, my := ebiten.CursorPosition()
+	for i, l := range labels {
+		rect := image.Rect(int(x+float64(i)*tw), int(y), int(x+float64(i+1)*tw), int(y+28))
+		b := button{rect: rect, label: l, action: func() { g.tab = i; g.edit = nil }}
+		g.buttons = append(g.buttons, b)
+		c := colMuted
+		if g.tab == i {
+			c = colText
+			vector.DrawFilledRect(screen, float32(rect.Min.X), float32(rect.Max.Y-3), float32(rect.Dx()), 3, colAccent, false)
+		} else if b.contains(mx, my) {
+			c = colText
+		}
+		lw := measure(l)
+		drawText(screen, l, faceNormal, float64(rect.Min.X)+(tw-lw)/2, y+4, c)
+	}
+	vector.StrokeLine(screen, float32(x), float32(y+28), float32(x+w), float32(y+28), 1, colBorder, false)
+	return y + 28
 }
 
 func (g *Game) drawButtons(screen *ebiten.Image, x, y, w float64) float64 {
@@ -134,58 +172,202 @@ type line struct {
 	values []float64
 	format string // for the value today, e.g. "%.2f l"
 	col    color.RGBA
+	start  int64 // tick of values[0]
+}
+
+// plotEvent is a vertical line in a plot, e.g. the foundation of a colony.
+type plotEvent struct {
+	t     int64
+	label string
+	col   color.RGBA // zero: grey
 }
 
 // drawSeries draws the daily model output since the start of the run, counted at the end of each day.
 func (g *Game) drawSeries(screen *ebiten.Image, x, y, w float64) float64 {
 	h := &g.hist
 	drawText(screen, "Model output per day", faceBold, x, y, colText)
-	y += 26
+	y += 22
+	legend := "Vertical lines each year: E queens emerge (mean), S season ends (SeasonStop)"
+	if len(g.seasons) > 1 {
+		legend += ". Coloured lines differ between species and have the colour of the species"
+	}
+	y += drawText(screen, wrap(legend, faceSmall, w), faceSmall, x, y, colMuted) + 8
 	plots := []struct {
 		lines    []line
 		ownScale bool
 	}{
 		{[]line{
-			{"nectar in the landscape", h.Nectar, "%.2f l", colAccent},
-			{"pollen in the landscape", h.Pollen, "%.2f kg", colSecond},
+			{"nectar in the landscape", h.Nectar, "%.2f l", colAccent, 0},
+			{"pollen in the landscape", h.Pollen, "%.2f kg", colSecond, 0},
 		}, true},
 		{[]line{
-			{"queens hibernating", h.Hibernating, "%.0f", colMuted},
-			{"queens searching a nest", h.Searching, "%.0f", colBee},
-			{"colonies", h.Colonies, "%.0f", colNest},
+			{"queens hibernating", h.Hibernating, "%.0f", colMuted, 0},
+			{"queens searching a nest", h.Searching, "%.0f", colBee, 0},
+			{"cuckoo bee queens searching", h.CuckooSearching, "%.0f", colCuckoo, 0},
+			{"colonies", h.Colonies, "%.0f", colNest, 0},
 		}, false},
 		{[]line{
-			{"eggs", h.Eggs, "%.0f", colBrood},
-			{"larvae", h.Larvae, "%.0f", colLarva},
-			{"pupae", h.Pupae, "%.0f", colPupa},
+			{"eggs", h.Eggs, "%.0f", colBrood, 0},
+			{"larvae", h.Larvae, "%.0f", colLarva, 0},
+			{"pupae", h.Pupae, "%.0f", colPupa, 0},
 		}, false},
 		{[]line{
-			{"workers", h.Workers, "%.0f", colAccent},
-			{"males", h.Males, "%.0f", colSecond},
-			{"queens in colonies", h.Queens, "%.0f", colBee},
+			{"workers", h.Workers, "%.0f", colAccent, 0},
+			{"males", h.Males, "%.0f", colSecond, 0},
+			{"queens in colonies", h.Queens, "%.0f", colBee, 0},
+			{"cuckoo bees in colonies", h.Cuckoos, "%.0f", colCuckoo, 0},
 		}, false},
 		{[]line{
-			{"energy stores", h.Energy, "%.0f kJ", colAccent},
-			{"pollen stores", h.PollenStore, "%.1f g", colSecond},
-			{"foraging trips", h.Trips, "%.0f", colLarva},
+			{"energy stores", h.Energy, "%.0f kJ", colAccent, 0},
+			{"pollen stores", h.PollenStore, "%.1f g", colSecond, 0},
+			{"foraging trips", h.Trips, "%.0f", colLarva, 0},
 		}, true},
 	}
-	for _, p := range plots {
-		y = g.drawPlot(screen, x, y, w, p.lines, p.ownScale) + 12
+	cuckoos := slices.Max(h.CuckooSearching) > 0 || slices.Max(h.Cuckoos) > 0
+	xr := [2]float64{0, max(float64(len(h.Nectar)-1), daysPerYear)}
+	events := g.seasonEvents(xr)
+	for i, p := range plots {
+		lines := p.lines
+		if !cuckoos { // only runs with cuckoo bees show their lines
+			lines = slices.DeleteFunc(slices.Clone(lines), func(l line) bool { return l.col == colCuckoo })
+		}
+		ev := events
+		if i > 0 {
+			ev = unlabelled(events)
+		}
+		y = g.drawPlot(screen, x, y, w, lines, p.ownScale, xr, ev) + 12
 	}
 	return y
 }
 
+// drawColonySeries draws the daily output of the selected colony, with the events of its life.
+func (g *Game) drawColonySeries(screen *ebiten.Image, x, y, w float64, h *colonyHistory) float64 {
+	c := &h.Last
+	drawText(screen, fmt.Sprintf("Colony %d · %s", c.Who, prettyName(c.Species)), faceBold, x, y, colText)
+	drawTextRight(screen, "Esc or click the map: all colonies", faceSmall, x+w, y+2, colMuted)
+	y += 22
+
+	events := []plotEvent{{t: h.Start, label: "F"}}
+	col := c.Colony
+	for _, e := range []struct {
+		t     float64
+		label string
+	}{{col.EusocialPhaseDate, "W"}, {col.QueenProductionDate, "Q"}, {col.SwitchPointDate, "M"}, {col.CompetitionPointDate, "C"}} {
+		if dateSet(e.t) {
+			events = append(events, plotEvent{t: int64(e.t), label: e.label})
+		}
+	}
+	if h.CuckooSince != 0 {
+		events = append(events, plotEvent{t: h.CuckooSince, label: "K"})
+	}
+	if h.Died != 0 {
+		events = append(events, plotEvent{t: h.Died, label: "†"})
+	}
+	legend := "F founded · W first workers · Q eggs for young queens · M male eggs · C competition point"
+	if h.CuckooSince != 0 {
+		legend += " · K cuckoo bee"
+	}
+	if h.Died != 0 {
+		legend += " · † died"
+	}
+	y += drawText(screen, wrap(legend, faceSmall, w), faceSmall, x, y, colMuted) + 8
+
+	end := g.ticks.Ticks
+	if h.Died != 0 {
+		end = h.Died
+	}
+	xr := [2]float64{float64(h.Start - 1), float64(max(end, h.Start+180))}
+	s := h.Start
+	bees := []line{{"bees, brood included", h.Size, "%.0f", colNest, s}}
+	if h.CuckooSince != 0 {
+		bees = append(bees, line{"cuckoo bees", h.Cuckoos, "%.0f", colCuckoo, s})
+	}
+	plots := []struct {
+		lines    []line
+		ownScale bool
+	}{
+		{bees, false},
+		{[]line{
+			{"eggs", h.Eggs, "%.0f", colBrood, s},
+			{"larvae", h.Larvae, "%.0f", colLarva, s},
+			{"pupae", h.Pupae, "%.0f", colPupa, s},
+		}, false},
+		{[]line{
+			{"workers", h.Workers, "%.0f", colAccent, s},
+			{"males", h.Males, "%.0f", colSecond, s},
+			{"queens", h.Queens, "%.0f", colBee, s},
+		}, false},
+		{[]line{
+			{"energy store", h.Energy, "%.1f kJ", colAccent, s},
+			{"it aims at", h.IdealEnergy, "%.1f kJ", colMuted, s},
+		}, false},
+		{[]line{
+			{"pollen store", h.Pollen, "%.2f g", colSecond, s},
+			{"it aims at", h.IdealPollen, "%.2f g", colMuted, s},
+		}, false},
+	}
+	for i, p := range plots {
+		ev := events
+		if i > 0 {
+			ev = unlabelled(events)
+		}
+		y = g.drawPlot(screen, x, y, w, p.lines, p.ownScale, xr, ev) + 12
+	}
+	return y
+}
+
+// unlabelled returns the events without their labels: only the first plot names them.
+func unlabelled(events []plotEvent) []plotEvent {
+	out := make([]plotEvent, len(events))
+	for i, e := range events {
+		out[i] = plotEvent{t: e.t, col: e.col}
+	}
+	return out
+}
+
+// seasonEvents returns for every year in the range xr (ticks) and every species the day its queens emerge on
+// average and the day its season ends.
+func (g *Game) seasonEvents(xr [2]float64) []plotEvent {
+	out := []plotEvent{}
+	for year := 0.0; year*daysPerYear <= xr[1]; year++ {
+		out = append(out, g.speciesEvents(year*daysPerYear, "E", func(s season) float64 { return math.Round(s.Emerge) })...)
+		out = append(out, g.speciesEvents(year*daysPerYear, "S", func(s season) float64 { return s.Stop })...)
+	}
+	return out
+}
+
+// speciesEvents returns one line per species at start + day(species), in the colour of the species. If all
+// species have the same day, it returns one grey line.
+func (g *Game) speciesEvents(start float64, label string, day func(season) float64) []plotEvent {
+	if len(g.seasons) == 0 {
+		return nil
+	}
+	same := true
+	for _, s := range g.seasons {
+		same = same && day(s) == day(g.seasons[0])
+	}
+	if same {
+		return []plotEvent{{t: int64(start + day(g.seasons[0])), label: label}}
+	}
+	out := []plotEvent{}
+	for _, s := range g.seasons {
+		col := g.colonyColour(s.Name)
+		if s.Name == psithyrus {
+			col = colCuckoo
+		}
+		out = append(out, plotEvent{t: int64(start + day(s)), label: label, col: col})
+	}
+	return out
+}
+
 // drawPlot draws one plot with the legend on the left. With ownScale, every line is scaled to its own maximum
-// (different units). The x axis covers at least one year.
-func (g *Game) drawPlot(screen *ebiten.Image, x, y, w float64, lines []line, ownScale bool) float64 {
-	const plotH = 54.0
+// (different units). xr is the range of the x axis in ticks. Events are drawn as vertical lines.
+func (g *Game) drawPlot(screen *ebiten.Image, x, y, w float64, lines []line, ownScale bool, xr [2]float64, events []plotEvent) float64 {
+	plotH := max(54.0, 18*float64(len(lines)))
 	labelW := 210.0
 	px, pw := x+labelW, w-labelW
-	n := len(lines[0].values)
-	xmax := max(float64(n-1), daysPerYear)
-	tx := func(t int) float32 { return float32(px + float64(t)/xmax*pw) }
-	stride := max(1, n/int(pw)) // at most about one segment per pixel
+	tx := func(t float64) float32 { return float32(px + (t-xr[0])/(xr[1]-xr[0])*pw) }
+	stride := max(1, int((xr[1]-xr[0])/pw)) // at most about one segment per pixel
 
 	maxAll := 0.0
 	for _, l := range lines {
@@ -195,6 +377,23 @@ func (g *Game) drawPlot(screen *ebiten.Image, x, y, w float64, lines []line, own
 	}
 	top, bottom := y, y+plotH
 	vector.StrokeLine(screen, float32(px), float32(bottom), float32(px+pw), float32(bottom), 1, colBorder, false)
+	labelEnd := math.Inf(-1) // right end of the last label: labels closer than that are left out
+	for _, e := range slices.SortedStableFunc(slices.Values(events), func(a, b plotEvent) int { return cmp.Compare(a.t, b.t) }) {
+		if float64(e.t) < xr[0] || float64(e.t) > xr[1] {
+			continue
+		}
+		ex := tx(float64(e.t))
+		lc, tc := withAlpha(colText, 0.35), colMuted
+		if e.col.A != 0 {
+			lc, tc = withAlpha(e.col, 0.6), e.col
+		}
+		vector.StrokeLine(screen, ex, float32(top), ex, float32(bottom), 1, lc, false)
+		if e.label != "" && float64(ex) > labelEnd {
+			drawText(screen, e.label, faceSmall, float64(ex)+2, top-2, tc)
+			lw, _ := measureFace(e.label, faceSmall)
+			labelEnd = float64(ex) + lw + 4
+		}
+	}
 	for i, l := range lines {
 		m := maxAll
 		if ownScale {
@@ -207,10 +406,11 @@ func (g *Game) drawPlot(screen *ebiten.Image, x, y, w float64, lines []line, own
 			m = 1
 		}
 		ty := func(v float64) float32 { return float32(bottom - v/m*plotH) }
+		t0 := float64(l.start)
 		prev := 0
 		for t := stride; t < len(l.values)+stride-1; t += stride {
 			t = min(t, len(l.values)-1)
-			vector.StrokeLine(screen, tx(prev), ty(l.values[prev]), tx(t), ty(l.values[t]), 1.5, l.col, true)
+			vector.StrokeLine(screen, tx(t0+float64(prev)), ty(l.values[prev]), tx(t0+float64(t)), ty(l.values[t]), 1.5, l.col, true)
 			prev = t
 		}
 		// Legend with today's value.
@@ -224,13 +424,18 @@ func (g *Game) drawPlot(screen *ebiten.Image, x, y, w float64, lines []line, own
 	}
 	if !ownScale {
 		label := fmt.Sprintf("max %.0f", maxAll)
+		if maxAll < 10 {
+			label = fmt.Sprintf("max %.2g", maxAll)
+		}
 		lw, lh := text.Measure(label, faceSmall, 0)
 		vector.DrawFilledRect(screen, float32(px+pw-lw-4), float32(top-4), float32(lw+4), float32(lh+2), colPanel, false) // keep the label readable over the lines
 		drawTextRight(screen, label, faceSmall, px+pw, top-4, colMuted)
 	}
 	// Year ticks
-	for yr := daysPerYear; float64(yr) <= xmax; yr += daysPerYear {
-		vector.StrokeLine(screen, tx(yr), float32(bottom-4), tx(yr), float32(bottom+4), 1, colMuted, false)
+	for yr := math.Ceil(xr[0]/daysPerYear) * daysPerYear; yr <= xr[1]; yr += daysPerYear {
+		if yr > xr[0] {
+			vector.StrokeLine(screen, tx(yr), float32(bottom-4), tx(yr), float32(bottom+4), 1, colMuted, false)
+		}
 	}
 	return bottom + 4
 }
@@ -245,22 +450,27 @@ func tickDate(t float64) string {
 	return fmt.Sprintf("day %.0f of year %.0f", day, year)
 }
 
-// drawColonyInfo shows the colony under the mouse.
+// drawColonyInfo shows a colony: the one under the mouse, or the selected one.
 func (g *Game) drawColonyInfo(screen *ebiten.Image, x, y, w float64, c *colonyView) float64 {
+	h := g.colHist[c.Who]
 	vector.StrokeLine(screen, float32(x), float32(y), float32(x+w), float32(y), 1, colBorder, false)
 	y += 10
-	drawHex(screen, x+7, y+10, 7, colNest, colText)
+	drawHex(screen, x+7, y+10, 7, g.colonyColour(c.Species), colText)
 	drawText(screen, fmt.Sprintf("Colony %d · %s · %.0f bees", c.Who, prettyName(c.Species), c.Size()), faceBold, x+22, y, colText)
 	y += 24
 
-	// Bees and stores as a small table.
+	// Bees and stores as a small table. The plots of the selected colony show them already.
 	n := c.Counts
 	st := c.Stores
 	rows := [][2]string{
 		{"eggs · larvae · pupae", fmt.Sprintf("%.0f · %.0f · %.0f", n.Eggs, n.Larvae, n.Pupae)},
 		{"workers · males · queens", fmt.Sprintf("%.0f · %.0f · %.0f", n.Workers, n.Males, n.Queens)},
+		{"cuckoo bees", fmt.Sprintf("%.0f", n.Cuckoos)},
 		{"energy store", fmt.Sprintf("%.1f kJ (it aims at %.1f kJ)", st.EnergyStore_kJ, st.IdealEnergyStore_kJ)},
 		{"pollen store", fmt.Sprintf("%.2f g (it aims at %.2f g)", st.PollenStore_g, st.IdealPollenStore_g)},
+	}
+	if g.isSelected(c.Who) {
+		rows = nil
 	}
 	for _, r := range rows {
 		drawText(screen, r[0], faceSmall, x, y, colMuted)
@@ -292,8 +502,15 @@ func (g *Game) drawColonyInfo(screen *ebiten.Image, x, y, w float64, c *colonyVi
 	for _, e := range events {
 		life = append(life, e.text)
 	}
+	if h != nil && h.CuckooSince != 0 {
+		life = append(life, fmt.Sprintf("A cuckoo bee queen entered the nest by %s. She lays her own eggs here, "+
+			"and the colony raises her brood.", tickDate(float64(h.CuckooSince))))
+	}
 	if !col.Queenright {
 		life = append(life, "The colony has lost its queen.")
+	}
+	if h != nil && h.Died != 0 {
+		life = append(life, fmt.Sprintf("The colony died on %s. The numbers are those of its last day.", tickDate(float64(h.Died))))
 	}
 	text := strings.Join(life, " ")
 	y += drawText(screen, wrap(text, faceSmall, w), faceSmall, x, y, colText) + 8
