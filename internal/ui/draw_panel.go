@@ -29,21 +29,24 @@ func (g *Game) drawPanel(screen *ebiten.Image) {
 	titleY := y
 	y += 36
 
-	// Status line
-	year := 0
-	if g.ticks.Ticks > 0 {
-		year = int((g.ticks.Ticks-1)/daysPerYear) + 1
-	}
+	// Status line, for the day on screen
+	t := g.shown().Tick
 	state := "running"
 	switch {
 	case g.runErr != nil:
 		state = "error"
+	case g.viewing:
+		state = fmt.Sprintf("back in time, latest tick %d", g.snap.Tick)
 	case g.finished:
 		state = "finished"
 	case g.paused:
 		state = "paused"
 	}
-	drawText(screen, fmt.Sprintf("ticks %d   ·   day %.0f   ·   year %d", g.ticks.Ticks, g.model.calendar.Day, year), faceBold, x, y, colText)
+	c := colText
+	if g.viewing {
+		c = colAccent
+	}
+	drawText(screen, fmt.Sprintf("ticks %d   ·   day %d   ·   year %d", t, tickDay(t), tickYear(t)), faceBold, x, y, c)
 	drawTextRight(screen, fmt.Sprintf("%s · %g d/s", state, speeds[g.speed]), faceNormal, x+w, y, colMuted)
 	y += 28
 
@@ -54,7 +57,7 @@ func (g *Game) drawPanel(screen *ebiten.Image) {
 	}
 	y = g.drawTabs(screen, x, y, w) + 12
 
-	help := "Space play/pause · → one day (hold: more) · ↑↓ speed · R new run · click: keep patch or follow colony · right-click: test nest · double right-click or Esc: remove"
+	help := "Space play/pause · → one day, ← one day back (hold: more) · ↑↓ speed · R new run · click: keep patch or follow colony · right-click: test nest · double right-click or Esc: remove"
 	help = wrap(help, faceSmall, w)
 	lines := float64(strings.Count(help, "\n") + 1)
 	helpY := float64(r.Max.Y-pad) - lines*faceSmall.Size*1.35
@@ -75,7 +78,7 @@ func (g *Game) drawPanel(screen *ebiten.Image) {
 	case g.hoverColony != nil:
 		g.drawColonyInfo(info, x, y, w, g.hoverColony)
 	case g.selColony != nil:
-		g.drawColonyInfo(info, x, y, w, &g.selColony.Last)
+		g.drawColonyInfo(info, x, y, w, g.selectedView())
 	default:
 		g.drawPatchInfo(info, x, y, w)
 	}
@@ -378,12 +381,19 @@ func (g *Game) drawPlot(screen *ebiten.Image, x, y, w float64, lines []line, own
 	}
 	top, bottom := y, y+plotH
 	vector.StrokeLine(screen, float32(px), float32(bottom), float32(px+pw), float32(bottom), 1, colBorder, false)
+	// Year boundaries: dashed lines below the data, only where a new year begins inside the plot.
+	for yr := math.Floor(xr[0]/daysPerYear+1) * daysPerYear; yr < xr[1]; yr += daysPerYear {
+		for dy := 0.0; dy < plotH; dy += 6 {
+			yx := pixelCentre(tx(yr))
+			vector.StrokeLine(screen, yx, float32(top+dy), yx, float32(top+min(dy+3, plotH)), 1, colBorder, false)
+		}
+	}
 	labelEnd := math.Inf(-1) // right end of the last label: labels closer than that are left out
 	for _, e := range slices.SortedStableFunc(slices.Values(events), func(a, b plotEvent) int { return cmp.Compare(a.t, b.t) }) {
 		if float64(e.t) < xr[0] || float64(e.t) > xr[1] {
 			continue
 		}
-		ex := tx(float64(e.t))
+		ex := pixelCentre(tx(float64(e.t)))
 		lc, tc := withAlpha(colText, 0.35), colMuted
 		if e.col.A != 0 {
 			lc, tc = withAlpha(e.col, 0.6), e.col
@@ -417,11 +427,21 @@ func (g *Game) drawPlot(screen *ebiten.Image, x, y, w float64, lines []line, own
 		// Legend with today's value.
 		ly := top + float64(i)*18
 		vector.DrawFilledRect(screen, float32(x), float32(ly+6), 10, 3, l.col, false)
-		today := 0.0
-		if len(l.values) > 0 {
-			today = l.values[len(l.values)-1]
+		// The value of the shown day: the latest, or the viewed one while going back.
+		text := l.name + "  –"
+		if i := len(l.values) - 1; i >= 0 {
+			if g.viewing {
+				i = int(g.viewTick - l.start)
+			}
+			if i >= 0 && i < len(l.values) {
+				text = fmt.Sprintf("%s  "+l.format, l.name, l.values[i])
+			}
 		}
-		drawText(screen, fmt.Sprintf("%s  "+l.format, l.name, today), faceSmall, x+16, ly, colText)
+		drawText(screen, text, faceSmall, x+16, ly, colText)
+	}
+	if g.viewing && float64(g.viewTick) >= xr[0] && float64(g.viewTick) <= xr[1] {
+		vx := pixelCentre(tx(float64(g.viewTick)))
+		vector.StrokeLine(screen, vx, float32(top), vx, float32(bottom), 1, colAccent, false)
 	}
 	if !ownScale {
 		label := fmt.Sprintf("max %.0f", maxAll)
@@ -432,13 +452,39 @@ func (g *Game) drawPlot(screen *ebiten.Image, x, y, w float64, lines []line, own
 		vector.DrawFilledRect(screen, float32(px+pw-lw-4), float32(top-4), float32(lw+4), float32(lh+2), colPanel, false) // keep the label readable over the lines
 		drawTextRight(screen, label, faceSmall, px+pw, top-4, colMuted)
 	}
-	// Year ticks
-	for yr := math.Ceil(xr[0]/daysPerYear) * daysPerYear; yr <= xr[1]; yr += daysPerYear {
-		if yr > xr[0] {
-			vector.StrokeLine(screen, tx(yr), float32(bottom-4), tx(yr), float32(bottom+4), 1, colMuted, false)
+	return bottom + 4
+}
+
+// pixelCentre moves x to the centre of its pixel. A vertical 1-pixel line there covers exactly one pixel column;
+// between two columns it would be drawn 1 or 2 pixels wide, depending on the position.
+func pixelCentre(x float32) float32 {
+	return float32(math.Floor(float64(x))) + 0.5
+}
+
+// tickDay is NetLogo's Day of a tick: 1 to 365, 0 before the first day.
+func tickDay(t int64) int64 {
+	if t <= 0 {
+		return 0
+	}
+	return (t-1)%daysPerYear + 1
+}
+
+// tickYear is the year of a tick, 0 before the first day.
+func tickYear(t int64) int64 {
+	if t <= 0 {
+		return 0
+	}
+	return (t-1)/daysPerYear + 1
+}
+
+// selectedView is the selected colony on the shown day, or on its last day if it did not live then.
+func (g *Game) selectedView() *colonyView {
+	for i, c := range g.shown().Colonies {
+		if c.Who == g.selColony.Last.Who {
+			return &g.shown().Colonies[i]
 		}
 	}
-	return bottom + 4
+	return &g.selColony.Last
 }
 
 // tickDate formats a tick as day of the year, with the year from year 2 on.
@@ -503,14 +549,14 @@ func (g *Game) drawColonyInfo(screen *ebiten.Image, x, y, w float64, c *colonyVi
 	for _, e := range events {
 		life = append(life, e.text)
 	}
-	if h != nil && h.CuckooSince != 0 {
+	if h != nil && h.CuckooSince != 0 && h.CuckooSince <= g.shown().Tick {
 		life = append(life, fmt.Sprintf("A cuckoo bee queen entered the nest by %s. She lays her own eggs here, "+
 			"and the colony raises her brood.", tickDate(float64(h.CuckooSince))))
 	}
 	if !col.Queenright {
 		life = append(life, "The colony has lost its queen.")
 	}
-	if h != nil && h.Died != 0 {
+	if h != nil && h.Died != 0 && h.Died <= g.shown().Tick {
 		life = append(life, fmt.Sprintf("The colony died on %s. The numbers are those of its last day.", tickDate(float64(h.Died))))
 	}
 	text := strings.Join(life, " ")
@@ -552,7 +598,7 @@ func (g *Game) drawPatchInfo(screen *ebiten.Image, x, y, w float64) float64 {
 	vector.StrokeCircle(screen, float32(x+7), float32(y+10), 7, 2.5, p.Colour, true)
 	drawText(screen, fmt.Sprintf("%s · %.2f ha", prettyName(p.PatchType), p.Area_sqm/10000), faceBold, x+22, y, colText)
 	y += 22
-	info := fmt.Sprintf("%d plant species, %d in flower today", len(p.Layers), p.layersInFlower(g.model))
+	info := fmt.Sprintf("%d plant species, %d in flower today", len(p.Layers), p.layersInFlower(g.shown()))
 	y += drawText(screen, info, faceSmall, x, y, colMuted) + 4
 	y = g.drawPatchFood(screen, x, y, w, p)
 	if g.nest != nil {
@@ -577,7 +623,7 @@ func (g *Game) drawPatchInfo(screen *ebiten.Image, x, y, w float64) float64 {
 	y += 4
 
 	// Layers with their flowering period and what is left today, those in flower first.
-	day := g.model.calendar.Day
+	day := float64(tickDay(g.shown().Tick))
 	maxRows := int((float64(screen.Bounds().Max.Y) - y - 16 - 18) / 16) // room for the heading and "… n more"
 	rows := 0
 	nameW, leftW := 150.0, 120.0
@@ -588,7 +634,7 @@ func (g *Game) drawPatchInfo(screen *ebiten.Image, x, y, w float64) float64 {
 	for pass := 0; pass < 2; pass++ {
 		for i := range p.Layers {
 			ly := &p.Layers[i]
-			if g.model.inFlower(ly.Entity) != (pass == 0) {
+			if g.shown().inFlower(ly.Index) != (pass == 0) {
 				continue
 			}
 			if rows >= maxRows {
@@ -606,7 +652,7 @@ func (g *Game) drawPatchInfo(screen *ebiten.Image, x, y, w float64) float64 {
 				vector.StrokeLine(screen, dayX(a), cy, dayX(b), cy, 4, withAlpha(c, 0.8), false)
 			}
 			if pass == 0 {
-				l := g.snap.Layers[ly.Entity]
+				l := g.shown().Layers[ly.Index]
 				drawTextRight(screen, fmt.Sprintf("%.1f ml · %.2f g", l.Nectar_myl/1000, l.Pollen_g), faceSmall, x+w, y, colText)
 			}
 			y += 16
@@ -626,10 +672,10 @@ func (g *Game) drawPatchInfo(screen *ebiten.Image, x, y, w float64) float64 {
 func (g *Game) drawPatchFood(screen *ebiten.Image, x, y, w float64, p *flowerPatch) float64 {
 	var nectar, nectarMax, pollen, pollenMax, visitsN, visitsP float64
 	for _, ly := range p.Layers {
-		l := g.snap.Layers[ly.Entity]
-		nectar, pollen = nectar+l.Nectar_myl, pollen+l.Pollen_g
-		visitsN, visitsP = visitsN+l.NectarVisits, visitsP+l.PollenVisits
-		if g.model.inFlower(ly.Entity) || l.Nectar_myl+l.Pollen_g > 0 {
+		l := g.shown().Layers[ly.Index]
+		nectar, pollen = nectar+float64(l.Nectar_myl), pollen+float64(l.Pollen_g)
+		visitsN, visitsP = visitsN+float64(l.NectarVisits), visitsP+float64(l.PollenVisits)
+		if g.shown().inFlower(ly.Index) {
 			nectarMax, pollenMax = nectarMax+ly.NectarMax_myl, pollenMax+ly.PollenMax_g
 		}
 	}
@@ -643,8 +689,8 @@ func (g *Game) drawPatchFood(screen *ebiten.Image, x, y, w float64, p *flowerPat
 	// Colonies whose bees know the patch, by species.
 	colonies, beesN, beesP := 0, 0.0, 0.0
 	bySpecies := map[string]int{}
-	for i := range g.snap.Colonies {
-		c := &g.snap.Colonies[i]
+	for i := range g.shown().Colonies {
+		c := &g.shown().Colonies[i]
 		n, q := c.KnownNectar[p.Entity], c.KnownPollen[p.Entity]
 		if n+q == 0 {
 			continue

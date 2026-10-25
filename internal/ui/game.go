@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -53,7 +54,11 @@ type Game struct {
 	land          *landscape
 	model         *modelState
 	hist          history
-	snap          snapshot                 // model state at the end of the day
+	snap          snapshot                 // model state at the end of the latest day
+	days          []snapshot               // the latest days, oldest first, the last one is snap
+	viewing       bool                     // an earlier day is shown (← key)
+	viewTick      int64                    // the tick shown while viewing
+	backPending   float64                  // fraction of a day not yet stepped back
 	colHist       map[int64]*colonyHistory // by colony who, also for dead colonies
 	speciesColour map[string]color.RGBA
 	seasons       []season
@@ -195,7 +200,8 @@ func (g *Game) newRun() (err error) {
 	g.colHist = map[int64]*colonyHistory{}
 	g.speciesColour = speciesColours(a.World)
 	g.seasons = speciesSeasons(a.World)
-	g.snap = g.model.read(nil)
+	g.snap = g.model.read(g.ticks.Ticks, g.land)
+	g.days, g.viewing = []snapshot{g.snap}, false
 	g.hist.record(&g.snap, g.model)
 	recordColonies(g.colHist, &g.snap, g.ticks.Ticks)
 	g.finished = false
@@ -236,14 +242,54 @@ func (g *Game) step() {
 		g.finished = true
 		g.app.Finalize()
 	}
-	// CropRotationProc replaces all foodsources on day 365 [CROP]: read the new patches.
+	// CropRotationProc replaces all foodsources on day 365 [CROP]: read the new patches. The days before show
+	// the old patches, so they can no longer be viewed.
 	if len(g.land.Patches) > 0 && !g.app.World.Alive(g.land.Patches[0].Entity) {
 		g.land = newLandscape(g.app.World, g.cfg.Dir)
 		g.hover, g.selected = nil, nil
+		g.days = nil
 	}
-	g.snap = g.model.read(&g.snap)
+	g.snap = g.model.read(g.ticks.Ticks, g.land)
+	g.days = append(g.days, g.snap)
+	if len(g.days) > maxBackDays+1 {
+		g.days = slices.Clone(g.days[1:]) // a copy, so the dropped days are freed
+	}
 	g.hist.record(&g.snap, g.model)
 	recordColonies(g.colHist, &g.snap, g.ticks.Ticks)
+}
+
+// maxBackDays is how many days the ← key goes back.
+const maxBackDays = 365
+
+// shown is the snapshot on screen: an earlier day while viewing, else the latest.
+func (g *Game) shown() *snapshot {
+	if g.viewing {
+		if i := int(g.viewTick - g.days[0].Tick); i >= 0 && i < len(g.days) {
+			return &g.days[i]
+		}
+	}
+	return &g.snap
+}
+
+// viewBack shows the day before the shown one, as long as it is kept.
+func (g *Game) viewBack() {
+	t := g.shown().Tick
+	if len(g.days) == 0 || t <= g.days[0].Tick {
+		return
+	}
+	g.viewing, g.viewTick = true, t-1
+}
+
+// viewForward shows the next kept day. It reports false if the latest day is shown.
+func (g *Game) viewForward() bool {
+	if !g.viewing {
+		return false
+	}
+	g.viewTick++
+	if g.viewTick >= g.snap.Tick {
+		g.viewing = false
+	}
+	return true
 }
 
 func (g *Game) Update() error {
@@ -268,8 +314,19 @@ func (g *Game) Update() error {
 func (g *Game) advance() {
 	g.pending += speeds[g.speed] / float64(ebiten.TPS())
 	for g.pending >= 1 && !g.finished {
-		g.step()
+		if !g.viewForward() { // while an earlier day is shown, go through the kept days first
+			g.step()
+		}
 		g.pending--
+	}
+}
+
+// retreat steps back through the kept days at the selected speed (← held down).
+func (g *Game) retreat() {
+	g.backPending += speeds[g.speed] / float64(ebiten.TPS())
+	for g.backPending >= 1 {
+		g.viewBack()
+		g.backPending--
 	}
 }
 
@@ -295,6 +352,15 @@ func (g *Game) handleKeys() {
 	case d > 15:
 		g.paused = true
 		g.advance()
+	}
+	// ← shows the day before. Held down, it goes back at the selected speed.
+	switch d := inpututil.KeyPressDuration(ebiten.KeyLeft); {
+	case d == 1:
+		g.paused = true
+		g.viewBack()
+	case d > 15:
+		g.paused = true
+		g.retreat()
 	}
 	if inpututil.IsKeyJustPressed(ebiten.KeyUp) {
 		g.faster()
@@ -356,7 +422,9 @@ func (g *Game) togglePause() {
 
 func (g *Game) stepOnce() {
 	g.paused = true
-	g.step()
+	if !g.viewForward() {
+		g.step()
+	}
 }
 
 func (g *Game) faster() { g.speed = min(g.speed+1, len(speeds)-1) }

@@ -20,11 +20,13 @@ type modelState struct {
 	calendar *globals.Calendar
 	food     *globals.FoodsourcesToday
 	totals   *globals.Totals
-	states   *ecs.Map1[comp.FoodsourceState]
 	bees     *ecs.Filter2[comp.Bee, comp.Forager]
 	colonies *ecs.Filter6[comp.Who, comp.Position, comp.Colony, comp.ColonyStores, comp.ColonyCounts, comp.ColonyRange]
 	layers   *ecs.Filter1[comp.FoodsourceState]
 	badgers  *ecs.Filter2[comp.Position, comp.Badger]
+
+	// cumulative visit counters of yesterday, by flowerLayer.Index, nil before the first day of a landscape
+	cumulNectar, cumulPollen []float64
 }
 
 func newModel(w *ecs.World) *modelState {
@@ -32,7 +34,6 @@ func newModel(w *ecs.World) *modelState {
 		calendar: ecs.GetResource[globals.Calendar](w),
 		food:     ecs.GetResource[globals.FoodsourcesToday](w),
 		totals:   ecs.GetResource[globals.Totals](w),
-		states:   ecs.NewMap1[comp.FoodsourceState](w),
 		bees:     ecs.NewFilter2[comp.Bee, comp.Forager](w),
 		colonies: ecs.NewFilter6[comp.Who, comp.Position, comp.Colony, comp.ColonyStores, comp.ColonyCounts, comp.ColonyRange](w),
 		badgers:  ecs.NewFilter2[comp.Position, comp.Badger](w),
@@ -40,11 +41,14 @@ func newModel(w *ecs.World) *modelState {
 	}
 }
 
-// inFlower reports whether a foodsource layer offers nectar or pollen today, as the model sees it
-// (FoodsourcesInFlowerAndRangeProc: pollen_g > 0 or nectar_myl > 0).
-func (m *modelState) inFlower(e ecs.Entity) bool {
-	st := m.states.Get(e)
-	return st.Nectar_myl > 0 || st.Pollen_g > 0
+// inFlower reports whether a foodsource layer offers nectar or pollen at the end of the day of the snapshot, as
+// the model sees it (FoodsourcesInFlowerAndRangeProc: pollen_g > 0 or nectar_myl > 0).
+func (s *snapshot) inFlower(layer int) bool {
+	if layer >= len(s.Layers) {
+		return false
+	}
+	l := s.Layers[layer]
+	return l.Nectar_myl > 0 || l.Pollen_g > 0
 }
 
 // psithyrus is the species name of the cuckoo bumblebees. Their queens do not found colonies but enter the nest
@@ -87,38 +91,48 @@ func (n *beeCounts) size() float64 {
 	return n.Eggs + n.Larvae + n.Pupae + n.Workers + n.Males + n.Queens + n.Cuckoos
 }
 
-// snapshot is the model state the UI shows at the end of a day.
+// snapshot is the model state the UI shows at the end of a day. The UI keeps the snapshots of the last days to
+// show them again (← key).
 type snapshot struct {
+	Tick     int64
 	Colonies []colonyView
 	Bees     beeCounts          // all bees, also without colony
 	Badgers  [][2]float64       // NetLogo coordinates
 	Energy   float64            // energy stores of all colonies [kJ]
 	Pollen   float64            // pollen stores of all colonies [g]
 	index    map[ecs.Entity]int // colony entity -> index in Colonies
-	Layers   map[ecs.Entity]layerDay
+	Layers   []layerDay         // by flowerLayer.Index
 }
 
 // layerDay is the state of a foodsource layer at the end of the day. UpdateFoodsourcesProc fills nectar and
 // pollen up to their maximum every morning [UFS], foraging takes from them during the day.
+// float32 keeps the snapshots of many days small.
 type layerDay struct {
-	Nectar_myl, Pollen_g       float64 // left at the end of the day
-	NectarVisits, PollenVisits float64 // bee visits today: the difference of the cumulative counters to yesterday
-	cumulNectar, cumulPollen   float64 // CumulNectarVisits, CumulPollenVisits
+	Nectar_myl, Pollen_g       float32 // left at the end of the day
+	NectarVisits, PollenVisits float32 // bee visits today: the difference of the cumulative counters to yesterday
 }
 
-// read collects the snapshot. It runs once per simulated day. prev is the snapshot of the day before, nil on
-// the first day.
-func (m *modelState) read(prev *snapshot) snapshot {
-	s := snapshot{index: map[ecs.Entity]int{}, Layers: map[ecs.Entity]layerDay{}}
+// read collects the snapshot of the day. It runs once per simulated day.
+func (m *modelState) read(tick int64, land *landscape) snapshot {
+	s := snapshot{Tick: tick, index: map[ecs.Entity]int{}, Layers: make([]layerDay, len(land.layers))}
+	first := len(m.cumulNectar) != len(land.layers) // first day of this landscape: no visits yet
+	if first {
+		m.cumulNectar, m.cumulPollen = make([]float64, len(land.layers)), make([]float64, len(land.layers))
+	}
 	lq := m.layers.Query()
 	for lq.Next() {
 		st := lq.Get()
-		d := layerDay{Nectar_myl: st.Nectar_myl, Pollen_g: st.Pollen_g, cumulNectar: st.CumulNectarVisits, cumulPollen: st.CumulPollenVisits}
-		if prev != nil {
-			y := prev.Layers[lq.Entity()]
-			d.NectarVisits, d.PollenVisits = visitsToday(st.CumulNectarVisits, y.cumulNectar), visitsToday(st.CumulPollenVisits, y.cumulPollen)
+		i, ok := land.layers[lq.Entity()]
+		if !ok {
+			continue
 		}
-		s.Layers[lq.Entity()] = d
+		d := layerDay{Nectar_myl: float32(st.Nectar_myl), Pollen_g: float32(st.Pollen_g)}
+		if !first {
+			d.NectarVisits = float32(visitsToday(st.CumulNectarVisits, m.cumulNectar[i]))
+			d.PollenVisits = float32(visitsToday(st.CumulPollenVisits, m.cumulPollen[i]))
+		}
+		m.cumulNectar[i], m.cumulPollen[i] = st.CumulNectarVisits, st.CumulPollenVisits
+		s.Layers[i] = d
 	}
 	q := m.colonies.Query()
 	for q.Next() {

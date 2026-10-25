@@ -37,6 +37,11 @@ gobees is translated step by step. The UI shows what is translated so far:
   parameter for its description. Every change starts a new run. Changed values are yellow, "Back to defaults" sets
   the defaults of the scenario again. To import a parameter file, drag it onto the window: its values replace the
   current ones, the map stays.
+* **Going back:** `←` shows the day before, held down it goes back at the selected speed, up to 365 days. Map,
+  plots (a yellow line marks the day, the legends show its values) and info show that day. `→`, Step or Play go
+  forward through the kept days first and simulate again once the latest day is reached. The model itself cannot
+  run backwards: the UI keeps what it showed on each day. A parameter change starts a new run as before, and after
+  a crop rotation the days before it can no longer be shown.
 * **Map:** the map image with one circle per flower patch. The model knows only the position and area of a
   patch, not its shape, so each patch is a circle of the same area. The outline has the habitat colour of the map,
   the yellow fill shows how many of its plant species are in flower today.
@@ -91,7 +96,7 @@ Options:
 | `-explain`       | `false`                               | open only the "How the model works" window                                                              |
 | `-view`, `-warm` | `0`                                   | with `-explain -screenshot`: view (0 = a year, 1 = a day) and seconds of animation before the screenshot |
 
-Controls: `Space` play/pause, `→` one day (held down: runs at the selected speed until released), `↑`/`↓` speed, `R` new run, `Esc` clear selection and test nest.
+Controls: `Space` play/pause, `→` one day (held down: runs at the selected speed until released), `←` one day back (held down: goes back), `↑`/`↓` speed, `R` new run, `Esc` clear selection and test nest.
 Mouse: point at or click a patch, click a colony to follow it, right-click to place a test nest, double right-click
 to remove it, mouse wheel to scroll the parameters, drop a parameter file onto the window to import it.
 

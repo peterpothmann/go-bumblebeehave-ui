@@ -33,6 +33,7 @@ type flowerPatch struct {
 // flowerLayer is one foodsource layer: one flower species on one flower patch.
 type flowerLayer struct {
 	Entity            ecs.Entity
+	Index             int // position in snapshot.Layers
 	FlowerSpecies     string
 	RelativeAbundance float64
 	StartDay, StopDay float64
@@ -51,6 +52,7 @@ type habitat struct {
 type landscape struct {
 	Patches  []flowerPatch
 	index    map[ecs.Entity]int // masterpatch -> index in Patches
+	layers   map[ecs.Entity]int // foodsource layer -> flowerLayer.Index
 	Habitats []habitat
 	Scaling  float64 // NetLogo patches per metre
 
@@ -117,12 +119,17 @@ func newLandscape(w *ecs.World, dir string) *landscape {
 	slices.SortFunc(l.Habitats, func(a, b habitat) int { return cmp.Compare(b.Patches, a.Patches) })
 	// Draw large patches first, so small ones stay visible and clickable on top.
 	slices.SortFunc(l.Patches, func(a, b flowerPatch) int { return cmp.Compare(b.Radius, a.Radius) })
-	l.index = map[ecs.Entity]int{}
+	l.index, l.layers = map[ecs.Entity]int{}, map[ecs.Entity]int{}
 	for i := range l.Patches {
 		l.index[l.Patches[i].Entity] = i
 		slices.SortFunc(l.Patches[i].Layers, func(a, b flowerLayer) int {
 			return cmp.Compare(a.FlowerSpecies, b.FlowerSpecies)
 		})
+		for j := range l.Patches[i].Layers {
+			ly := &l.Patches[i].Layers[j]
+			ly.Index = len(l.layers)
+			l.layers[ly.Entity] = ly.Index
+		}
 	}
 
 	return l
@@ -137,11 +144,11 @@ func (l *landscape) patch(masterpatch ecs.Entity) *flowerPatch {
 	return &l.Patches[i]
 }
 
-// layersInFlower counts the layers of the patch that offer nectar or pollen today, as the model sees it.
-func (p *flowerPatch) layersInFlower(m *modelState) int {
+// layersInFlower counts the layers of the patch that offer nectar or pollen on the day of the snapshot.
+func (p *flowerPatch) layersInFlower(s *snapshot) int {
 	n := 0
 	for i := range p.Layers {
-		if m.inFlower(p.Layers[i].Entity) {
+		if s.inFlower(p.Layers[i].Index) {
 			n++
 		}
 	}

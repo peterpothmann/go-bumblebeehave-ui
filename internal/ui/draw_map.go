@@ -52,7 +52,7 @@ func (g *Game) drawMap(full *ebiten.Image) {
 		if hc != nil && !hc.Flowers[p.Entity] {
 			alpha = 0.25 // not in flower within the range of the colony under the mouse or selected
 		}
-		if n := p.layersInFlower(g.model); n > 0 {
+		if n := p.layersInFlower(g.shown()); n > 0 {
 			frac := float64(n) / float64(len(p.Layers))
 			vector.DrawFilledCircle(screen, float32(x), float32(y), rad, withAlpha(colAccent, (0.2+0.55*frac)*alpha), true)
 		}
@@ -90,9 +90,9 @@ func colonyRadius(c *colonyView) float64 {
 // drawColonies draws every colony as a honeycomb cell at its nest, the larger, the more bees. Colonies
 // founded in the last three days get a ring.
 func (g *Game) drawColonies(screen *ebiten.Image) {
-	now := float64(g.ticks.Ticks)
-	for i := range g.snap.Colonies {
-		c := &g.snap.Colonies[i]
+	now := float64(g.shown().Tick)
+	for i := range g.shown().Colonies {
+		c := &g.shown().Colonies[i]
 		x, y := g.layout.toScreen(c.X, c.Y)
 		r := colonyRadius(c)
 		if now-c.Founded <= 3 {
@@ -127,12 +127,12 @@ func (g *Game) focusColony() *colonyView {
 	if g.hoverColony != nil {
 		return g.hoverColony
 	}
-	if g.selColony == nil || g.selColony.Died != 0 {
+	if g.selColony == nil {
 		return nil
 	}
-	for i := range g.snap.Colonies {
-		if g.snap.Colonies[i].Who == g.selColony.Last.Who {
-			return &g.snap.Colonies[i]
+	for i := range g.shown().Colonies {
+		if g.shown().Colonies[i].Who == g.selColony.Last.Who {
+			return &g.shown().Colonies[i]
 		}
 	}
 	return nil
@@ -223,8 +223,8 @@ func (g *Game) focusPatch() *flowerPatch {
 func (g *Game) drawPatchVisitors(screen *ebiten.Image, p *flowerPatch) {
 	px, py := g.layout.toScreen(p.X, p.Y)
 	flows := []flow{}
-	for i := range g.snap.Colonies {
-		c := &g.snap.Colonies[i]
+	for i := range g.shown().Colonies {
+		c := &g.shown().Colonies[i]
 		cx, cy := g.layout.toScreen(c.X, c.Y)
 		flows = append(flows,
 			flow{px, py, cx, cy, c.KnownNectar[p.Entity], colAccent, -1},
@@ -239,7 +239,7 @@ const badgerRange_m = 735
 // drawBadgers draws every badger with the range in which it can dig up colonies.
 func (g *Game) drawBadgers(screen *ebiten.Image) {
 	rad := float32(badgerRange_m * g.land.Scaling * g.layout.scale)
-	for _, b := range g.snap.Badgers {
+	for _, b := range g.shown().Badgers {
 		x, y := g.layout.toScreen(b[0], b[1])
 		vector.StrokeCircle(screen, float32(x), float32(y), rad, 1, withAlpha(colText, 0.3), true)
 		drawBadger(screen, x, y)
@@ -257,8 +257,8 @@ func drawBadger(screen *ebiten.Image, x, y float64) {
 func (g *Game) colonyAt(sx, sy float64) *colonyView {
 	var best *colonyView
 	bestD := math.Inf(1)
-	for i := range g.snap.Colonies {
-		c := &g.snap.Colonies[i]
+	for i := range g.shown().Colonies {
+		c := &g.shown().Colonies[i]
 		x, y := g.layout.toScreen(c.X, c.Y)
 		if d := math.Hypot(sx-x, sy-y); d < max(7, colonyRadius(c)+2) && d < bestD {
 			best, bestD = c, d
@@ -289,7 +289,7 @@ func (g *Game) drawSearchLines(screen *ebiten.Image) {
 	for i := range g.land.Patches {
 		p := &g.land.Patches[i]
 		re := g.land.reachFrom(p, g.nest[0], g.nest[1])
-		if !re.InRange || p.layersInFlower(g.model) == 0 || re.Edge_m == 0 {
+		if !re.InRange || p.layersInFlower(g.shown()) == 0 || re.Edge_m == 0 {
 			continue
 		}
 		px, py := g.layout.toScreen(p.X, p.Y)
@@ -316,12 +316,12 @@ func (g *Game) drawLegend(screen *ebiten.Image) {
 	if g.nest != nil {
 		rows++
 	}
-	if len(g.snap.Badgers) > 0 {
+	if len(g.shown().Badgers) > 0 {
 		rows++
 	}
 	species := g.legendSpecies()
 	rows += len(species)
-	cuckoos := g.snap.Bees.Cuckoos+g.snap.Bees.CuckooSearching > 0
+	cuckoos := g.shown().Bees.Cuckoos+g.shown().Bees.CuckooSearching > 0
 	if cuckoos {
 		rows++
 	}
@@ -340,7 +340,7 @@ func (g *Game) drawLegend(screen *ebiten.Image) {
 	drawText(screen, "in flower today", faceSmall, x+18, y, colText)
 	y += 19
 	drawHex(screen, x+6, y+9, 5, colNest, colBackground)
-	drawText(screen, fmt.Sprintf("colony (%d), larger with more bees, click to follow it", len(g.snap.Colonies)), faceSmall, x+18, y, colText)
+	drawText(screen, fmt.Sprintf("colony (%d), larger with more bees, click to follow it", len(g.shown().Colonies)), faceSmall, x+18, y, colText)
 	y += 19
 	for _, s := range species {
 		drawHex(screen, x+18, y+9, 5, g.colonyColour(s), colBackground)
@@ -354,9 +354,9 @@ func (g *Game) drawLegend(screen *ebiten.Image) {
 		drawText(screen, "colony with a cuckoo bee queen", faceSmall, x+18, y, colText)
 		y += 19
 	}
-	if len(g.snap.Badgers) > 0 {
+	if len(g.shown().Badgers) > 0 {
 		drawBadger(screen, x+6, y+9)
-		drawText(screen, fmt.Sprintf("badger (%d) and the range it digs in", len(g.snap.Badgers)), faceSmall, x+18, y, colText)
+		drawText(screen, fmt.Sprintf("badger (%d) and the range it digs in", len(g.shown().Badgers)), faceSmall, x+18, y, colText)
 		y += 19
 	}
 	if g.nest != nil {
