@@ -49,7 +49,7 @@ type Game struct {
 	land      *landscape
 	model     *modelState
 	hist      history
-	colonies  []colonyView
+	snap      snapshot // model state at the end of the day
 	finished  bool
 	runErr    error
 	mapImage  *ebiten.Image
@@ -151,8 +151,8 @@ func (g *Game) newRun() (err error) {
 	g.land = newLandscape(a.World, g.cfg.Dir)
 	g.model = newModel(a.World)
 	g.hist = history{}
-	g.colonies = g.model.colonyViews()
-	g.hist.record(g.model, len(g.colonies))
+	g.snap = g.model.read()
+	g.hist.record(&g.snap, g.model)
 	g.finished = false
 	g.runErr = nil
 	g.pending = 0
@@ -190,8 +190,13 @@ func (g *Game) step() {
 		g.finished = true
 		g.app.Finalize()
 	}
-	g.colonies = g.model.colonyViews()
-	g.hist.record(g.model, len(g.colonies))
+	// CropRotationProc replaces all foodsources on day 365 [CROP]: read the new patches.
+	if len(g.land.Patches) > 0 && !g.app.World.Alive(g.land.Patches[0].Entity) {
+		g.land = newLandscape(g.app.World, g.cfg.Dir)
+		g.hover, g.selected = nil, nil
+	}
+	g.snap = g.model.read()
+	g.hist.record(&g.snap, g.model)
 }
 
 func (g *Game) Update() error {

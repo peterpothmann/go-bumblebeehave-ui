@@ -7,6 +7,7 @@ import (
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/vector"
+	"github.com/mlange-42/ark/ecs"
 )
 
 // minRadius keeps tiny patches visible and clickable [screen pixels].
@@ -66,38 +67,103 @@ func (g *Game) drawMap(full *ebiten.Image) {
 	if g.nest != nil {
 		g.drawSearchLines(screen)
 	}
+	if hc != nil {
+		g.drawKnownPatches(screen, hc)
+	}
+	g.drawBadgers(screen)
 	g.drawColonies(screen)
 	g.drawLegend(screen)
 	g.drawScaleBar(screen)
 }
 
-// drawColonies draws every colony as a small honeycomb cell at its nest. Colonies founded in the last
-// three days get a ring.
+// colonyRadius is the radius of the honeycomb cell of a colony on the map [screen pixels]. It grows with the
+// number of bees, brood included, up to 400 bees.
+func colonyRadius(c *colonyView) float64 {
+	return 3.5 + 6*math.Sqrt(min(c.Size(), 400)/400)
+}
+
+// drawColonies draws every colony as a honeycomb cell at its nest, the larger, the more bees. Colonies
+// founded in the last three days get a ring.
 func (g *Game) drawColonies(screen *ebiten.Image) {
 	now := float64(g.ticks.Ticks)
-	for i := range g.colonies {
-		c := &g.colonies[i]
+	for i := range g.snap.Colonies {
+		c := &g.snap.Colonies[i]
 		x, y := g.layout.toScreen(c.X, c.Y)
+		r := colonyRadius(c)
 		if now-c.Founded <= 3 {
-			vector.StrokeCircle(screen, float32(x), float32(y), 9, 2, colAccent, true)
+			vector.StrokeCircle(screen, float32(x), float32(y), float32(r+5), 2, colAccent, true)
 		}
 		edge := colBackground
 		if c == g.hoverColony {
 			edge = colText
-			vector.StrokeCircle(screen, float32(x), float32(y), 9, 2.5, colText, true)
+			vector.StrokeCircle(screen, float32(x), float32(y), float32(r+5), 2.5, colText, true)
 		}
-		drawHex(screen, x, y, 4.5, colNest, edge)
+		drawHex(screen, x, y, r, colNest, edge)
 	}
+}
+
+// drawKnownPatches draws a line from the colony under the mouse to every flower patch its bees know as a
+// nectar source (yellow) or pollen source (blue). The more bees know a patch, the stronger the line.
+func (g *Game) drawKnownPatches(screen *ebiten.Image, c *colonyView) {
+	cx, cy := g.layout.toScreen(c.X, c.Y)
+	most := 0.0
+	for _, n := range c.KnownNectar {
+		most = max(most, n)
+	}
+	for _, n := range c.KnownPollen {
+		most = max(most, n)
+	}
+	for _, k := range []struct {
+		known  map[ecs.Entity]float64
+		col    color.RGBA
+		offset float64 // pixels to the side, so nectar and pollen lines to the same patch stay apart
+	}{{c.KnownNectar, colAccent, -1.5}, {c.KnownPollen, colSecond, 1.5}} {
+		for e, n := range k.known {
+			p := g.land.patch(e)
+			if p == nil {
+				continue
+			}
+			px, py := g.layout.toScreen(p.X, p.Y)
+			d := math.Hypot(px-cx, py-cy)
+			if d == 0 {
+				continue
+			}
+			ox, oy := -(py-cy)/d*k.offset, (px-cx)/d*k.offset
+			width := float32(1 + 3*n/most)
+			vector.StrokeLine(screen, float32(cx+ox), float32(cy+oy), float32(px+ox), float32(py+oy), width, withAlpha(k.col, 0.85), true)
+		}
+	}
+}
+
+// badgerRange_m is the foraging range of a badger in BadgersOnTheProwlProc [BADG].
+const badgerRange_m = 735
+
+// drawBadgers draws every badger with the range in which it can dig up colonies.
+func (g *Game) drawBadgers(screen *ebiten.Image) {
+	rad := float32(badgerRange_m * g.land.Scaling * g.layout.scale)
+	for _, b := range g.snap.Badgers {
+		x, y := g.layout.toScreen(b[0], b[1])
+		vector.StrokeCircle(screen, float32(x), float32(y), rad, 1, withAlpha(colText, 0.3), true)
+		drawBadger(screen, x, y)
+	}
+}
+
+// drawBadger draws the badger symbol: a dark disc with a white stripe.
+func drawBadger(screen *ebiten.Image, x, y float64) {
+	vector.DrawFilledCircle(screen, float32(x), float32(y), 6, colBadger, true)
+	vector.StrokeLine(screen, float32(x), float32(y-5), float32(x), float32(y+5), 2, colText, true)
+	vector.StrokeCircle(screen, float32(x), float32(y), 6, 1.5, colText, true)
 }
 
 // colonyAt returns the colony under the screen position, or nil.
 func (g *Game) colonyAt(sx, sy float64) *colonyView {
 	var best *colonyView
-	bestD := 7.0
-	for i := range g.colonies {
-		x, y := g.layout.toScreen(g.colonies[i].X, g.colonies[i].Y)
-		if d := math.Hypot(sx-x, sy-y); d < bestD {
-			best, bestD = &g.colonies[i], d
+	bestD := math.Inf(1)
+	for i := range g.snap.Colonies {
+		c := &g.snap.Colonies[i]
+		x, y := g.layout.toScreen(c.X, c.Y)
+		if d := math.Hypot(sx-x, sy-y); d < max(7, colonyRadius(c)+2) && d < bestD {
+			best, bestD = c, d
 		}
 	}
 	return best
@@ -152,6 +218,9 @@ func (g *Game) drawLegend(screen *ebiten.Image) {
 	if g.nest != nil {
 		rows++
 	}
+	if len(g.snap.Badgers) > 0 {
+		rows++
+	}
 	vector.DrawFilledRect(screen, float32(x-8), float32(y-6), 290, float32(rows*19+16), withAlpha(colPanel, 0.85), false)
 	for _, h := range g.land.Habitats {
 		vector.StrokeCircle(screen, float32(x+6), float32(y+9), 6, 2, h.Colour, true)
@@ -163,8 +232,13 @@ func (g *Game) drawLegend(screen *ebiten.Image) {
 	drawText(screen, "in flower today", faceSmall, x+18, y, colText)
 	y += 19
 	drawHex(screen, x+6, y+9, 5, colNest, colBackground)
-	drawText(screen, fmt.Sprintf("colony (%d), point at it to see its range", len(g.colonies)), faceSmall, x+18, y, colText)
+	drawText(screen, fmt.Sprintf("colony (%d), larger with more bees", len(g.snap.Colonies)), faceSmall, x+18, y, colText)
 	y += 19
+	if len(g.snap.Badgers) > 0 {
+		drawBadger(screen, x+6, y+9)
+		drawText(screen, fmt.Sprintf("badger (%d) and the range it digs in", len(g.snap.Badgers)), faceSmall, x+18, y, colText)
+		y += 19
+	}
 	if g.nest != nil {
 		vector.DrawFilledCircle(screen, float32(x+6), float32(y+9), 5, colBee, true)
 		drawText(screen, "test nest (double right-click removes it)", faceSmall, x+18, y, colText)

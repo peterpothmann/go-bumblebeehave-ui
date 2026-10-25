@@ -9,18 +9,27 @@ BEE-STEWARD bumblebee model (NetLogo). Built with [Ebitengine](https://ebitengin
 
 gobees is translated step by step. The UI shows what is translated so far:
 
-* **Colonies (model output):** every colony as a small honeycomb cell at its nest, new ones with a ring. Point at a
-  colony to see its foraging range and the flower patches in flower within it, as the model lists them
-  (`FoodsourcesInFlowerAndRangeProc`).
-* **Model output per day:** nectar and pollen available in the landscape, queens hibernating and searching a nest,
-  and colonies. "In flower today" on the map is read from the model state as well.
+* **Colonies (model output):** every colony as a honeycomb cell at its nest, the larger, the more bees (brood
+  included, full size from 400 bees). New colonies get a ring. Point at a colony to see:
+  * its foraging range and the flower patches in flower within it (white rings), as the model lists them
+    (`FoodsourcesInFlowerAndRangeProc`),
+  * lines to the patches its bees know for nectar (yellow) and pollen (blue) (`KnownMasterpatchesNectarList`,
+    `KnownMasterpatchesPollenList`). The more bees know a patch, the stronger the line,
+  * its brood, adults and stores, and its life so far: foundation, first workers, young queens, male eggs and the
+    competition point, sorted by date.
+* **Badgers (model output):** shown with the 735 m range in which they dig up colonies, if the parameter file
+  creates badgers.
+* **Model output per day,** counted by the UI at the end of each day: nectar and pollen available in the
+  landscape; queens hibernating, queens searching a nest and colonies; eggs, larvae and pupae; workers, males and
+  queens in colonies; energy and pollen stores of all colonies and the foraging trips of the day. "In flower today"
+  on the map is read from the model state as well.
 * **Map:** the map image with one circle per flower patch. The model knows only the position and area of a
   patch, not its shape, so each patch is a circle of the same area. The outline has the habitat colour of the map,
   the yellow fill shows how many of its plant species are in flower today.
 * **Test nest:** right-click the map to place a nest. The dashed circle is the foraging range (758 m to the patch
   centre). Patches out of reach fade out. Lines run to the edge of each reachable patch in flower: the stronger the
   line, the more likely a searching bee finds the patch (`exp(Lambda_detectProb × distance to the edge)`, as in
-  `DetectionProbREP`). The UI computes this itself until colonies and foraging are translated.
+  `DetectionProbREP`). The UI computes this itself, because the test nest is not part of the model.
 * **Patch info:** point at or click a patch to see its plant species and their flowering periods.
 * **How the model works:** the button opens a second window with a schematic animation of the processes in
   BEE-STEWARD, in two views. "A year": hibernation, emergence, nest search, colony growth, males and new queens,
@@ -29,7 +38,9 @@ gobees is translated step by step. The UI shows what is translated so far:
   Drag the time slider to move through the year or the day. In "A day", click a bee to follow it: the bars then
   show its thresholds and the list shows its actions.
 
-Translated so far (gobees steps 1 to 4a): landscape, queens, nest search, colony foundation and the daily flowering. Colonies do not grow yet: brood, foraging and the end of the season follow.
+The UI shows gobees steps 1 to 7: landscape, queens, nest search, colony foundation, daily flowering, brood,
+the daily activity loop with foraging, and the year cycle with the end of the season, badgers and crop rotation.
+After a crop rotation the UI reads the new flower patches.
 
 ## Usage
 
@@ -49,17 +60,16 @@ go run .
 
 Options:
 
-
 | Flag             | Default                               | Meaning                                                                                                 |
 | ---------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | `-dir`           | `../gobees/netlogo`                   | directory of the NetLogo input files                                                                    |
-| `-p`             | `_SYSTEM_Example_Farm_Parameters.csv` | parameter file, relative to`-dir`                                                                       |
-| `-seed`          | `0`                                   | random seed, 0 means random (NetLogo:`RAND_SEED`)                                                       |
+| `-p`             | `_SYSTEM_Example_Farm_Parameters.csv` | parameter file, relative to `-dir`                                                                      |
+| `-seed`          | `0`                                   | random seed, 0 means random (NetLogo: `RAND_SEED`)                                                      |
 | `-days`          | `365`                                 | maximum number of days, <= 0 means no limit                                                             |
 | `-screenshot`    |                                       | save a screenshot to this PNG file and exit                                                             |
 | `-shotdays`      | `0`                                   | days to simulate before the screenshot                                                                  |
 | `-explain`       | `false`                               | open only the "How the model works" window                                                              |
-| `-view`, `-warm` | `0`                                   | with`-explain -screenshot`: view (0 = a year, 1 = a day) and seconds of animation before the screenshot |
+| `-view`, `-warm` | `0`                                   | with `-explain -screenshot`: view (0 = a year, 1 = a day) and seconds of animation before the screenshot |
 
 Controls: `Space` play/pause, `→` one day, `↑`/`↓` speed, `R` new run, `Esc` clear selection and test nest.
 Mouse: point at or click a patch, right-click to place a test nest, double right-click to remove it.
