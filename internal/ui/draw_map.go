@@ -12,8 +12,9 @@ import (
 // minRadius keeps tiny patches visible and clickable [screen pixels].
 const minRadius = 3
 
-func (g *Game) drawMap(screen *ebiten.Image) {
+func (g *Game) drawMap(full *ebiten.Image) {
 	r := g.layout.mapRect
+	screen := full.SubImage(r).(*ebiten.Image)              // clip ranges and circles to the map
 	fillRect(screen, r, color.RGBA{0x8c, 0x8c, 0x8c, 0xff}) // NetLogo Backgroundcolor 5 (grey)
 	if g.mapImage != nil {
 		b := g.mapImage.Bounds()
@@ -27,10 +28,15 @@ func (g *Game) drawMap(screen *ebiten.Image) {
 	strokeRect(screen, r, colBorder)
 
 	if g.nest != nil {
-		g.drawRange(screen)
+		x, y := g.layout.toScreen(g.nest[0], g.nest[1])
+		g.drawRange(screen, x, y)
+	}
+	hc := g.hoverColony
+	if hc != nil {
+		x, y := g.layout.toScreen(hc.X, hc.Y)
+		g.drawRange(screen, x, y)
 	}
 
-	day := Day(g.ticks.Ticks)
 	for i := range g.land.Patches {
 		p := &g.land.Patches[i]
 		x, y := g.layout.toScreen(p.X, p.Y)
@@ -39,11 +45,17 @@ func (g *Game) drawMap(screen *ebiten.Image) {
 		if g.nest != nil && !g.land.reachFrom(p, g.nest[0], g.nest[1]).InRange {
 			alpha = 0.25 // out of reach of the test nest
 		}
-		if n := p.layersInFlower(day); n > 0 {
+		if hc != nil && !hc.Flowers[p.Entity] {
+			alpha = 0.25 // not in flower within the range of the colony under the mouse
+		}
+		if n := p.layersInFlower(g.model); n > 0 {
 			frac := float64(n) / float64(len(p.Layers))
 			vector.DrawFilledCircle(screen, float32(x), float32(y), rad, withAlpha(colAccent, (0.2+0.55*frac)*alpha), true)
 		}
 		width := float32(2)
+		if hc != nil && hc.Flowers[p.Entity] {
+			vector.StrokeCircle(screen, float32(x), float32(y), rad+2, 2, colText, true)
+		}
 		if p == g.hover || p == g.selected {
 			width = 4
 			vector.StrokeCircle(screen, float32(x), float32(y), rad+2, 1.5, colText, true)
@@ -52,15 +64,47 @@ func (g *Game) drawMap(screen *ebiten.Image) {
 	}
 
 	if g.nest != nil {
-		g.drawSearchLines(screen, day)
+		g.drawSearchLines(screen)
 	}
+	g.drawColonies(screen)
 	g.drawLegend(screen)
 	g.drawScaleBar(screen)
 }
 
-// drawRange draws the foraging range around the test nest.
-func (g *Game) drawRange(screen *ebiten.Image) {
-	x, y := g.layout.toScreen(g.nest[0], g.nest[1])
+// drawColonies draws every colony as a small honeycomb cell at its nest. Colonies founded in the last
+// three days get a ring.
+func (g *Game) drawColonies(screen *ebiten.Image) {
+	now := float64(g.ticks.Ticks)
+	for i := range g.colonies {
+		c := &g.colonies[i]
+		x, y := g.layout.toScreen(c.X, c.Y)
+		if now-c.Founded <= 3 {
+			vector.StrokeCircle(screen, float32(x), float32(y), 9, 2, colAccent, true)
+		}
+		edge := colBackground
+		if c == g.hoverColony {
+			edge = colText
+			vector.StrokeCircle(screen, float32(x), float32(y), 9, 2.5, colText, true)
+		}
+		drawHex(screen, x, y, 4.5, colNest, edge)
+	}
+}
+
+// colonyAt returns the colony under the screen position, or nil.
+func (g *Game) colonyAt(sx, sy float64) *colonyView {
+	var best *colonyView
+	bestD := 7.0
+	for i := range g.colonies {
+		x, y := g.layout.toScreen(g.colonies[i].X, g.colonies[i].Y)
+		if d := math.Hypot(sx-x, sy-y); d < bestD {
+			best, bestD = &g.colonies[i], d
+		}
+	}
+	return best
+}
+
+// drawRange draws the foraging range around a nest at screen position (x, y).
+func (g *Game) drawRange(screen *ebiten.Image, x, y float64) {
 	rad := float32(g.land.ForagingRangeMax_m * g.land.Scaling * g.layout.scale)
 	vector.DrawFilledCircle(screen, float32(x), float32(y), rad, color.RGBA{0x18, 0x18, 0x18, 0x18}, true)
 	const segments = 90
@@ -71,17 +115,17 @@ func (g *Game) drawRange(screen *ebiten.Image) {
 			float32(x)+rad*float32(math.Cos(a0)), float32(y)+rad*float32(math.Sin(a0)),
 			float32(x)+rad*float32(math.Cos(a1)), float32(y)+rad*float32(math.Sin(a1)), 1.5, colText, true)
 	}
-	drawText(screen, fmt.Sprintf("%.0f m", g.land.ForagingRangeMax_m), faceSmall, float64(x)+4, float64(y)-float64(rad)-20, colText)
+	drawText(screen, fmt.Sprintf("%.0f m", g.land.ForagingRangeMax_m), faceSmall, float64(x)+4, float64(y)-float64(rad)+4, colText) // inside the circle, stays on the map
 }
 
 // drawSearchLines draws a line from the test nest to the edge of every reachable patch in flower.
 // The stronger the line, the more likely a searching bee finds the patch.
-func (g *Game) drawSearchLines(screen *ebiten.Image, day int) {
+func (g *Game) drawSearchLines(screen *ebiten.Image) {
 	nx, ny := g.layout.toScreen(g.nest[0], g.nest[1])
 	for i := range g.land.Patches {
 		p := &g.land.Patches[i]
 		re := g.land.reachFrom(p, g.nest[0], g.nest[1])
-		if !re.InRange || p.layersInFlower(day) == 0 || re.Edge_m == 0 {
+		if !re.InRange || p.layersInFlower(g.model) == 0 || re.Edge_m == 0 {
 			continue
 		}
 		px, py := g.layout.toScreen(p.X, p.Y)
@@ -104,6 +148,11 @@ func (g *Game) drawSearchLines(screen *ebiten.Image, day int) {
 func (g *Game) drawLegend(screen *ebiten.Image) {
 	x := float64(g.layout.mapRect.Min.X + 14)
 	y := float64(g.layout.mapRect.Min.Y + 12)
+	rows := len(g.land.Habitats) + 2
+	if g.nest != nil {
+		rows++
+	}
+	vector.DrawFilledRect(screen, float32(x-8), float32(y-6), 290, float32(rows*19+16), withAlpha(colPanel, 0.85), false)
 	for _, h := range g.land.Habitats {
 		vector.StrokeCircle(screen, float32(x+6), float32(y+9), 6, 2, h.Colour, true)
 		drawText(screen, fmt.Sprintf("%s (%d)", prettyName(h.Name), h.Patches), faceSmall, x+18, y, colText)
@@ -112,6 +161,9 @@ func (g *Game) drawLegend(screen *ebiten.Image) {
 	y += 4
 	vector.DrawFilledCircle(screen, float32(x+6), float32(y+9), 6, withAlpha(colAccent, 0.75), true)
 	drawText(screen, "in flower today", faceSmall, x+18, y, colText)
+	y += 19
+	drawHex(screen, x+6, y+9, 5, colNest, colBackground)
+	drawText(screen, fmt.Sprintf("colony (%d), point at it to see its range", len(g.colonies)), faceSmall, x+18, y, colText)
 	y += 19
 	if g.nest != nil {
 		vector.DrawFilledCircle(screen, float32(x+6), float32(y+9), 5, colBee, true)

@@ -26,7 +26,6 @@ func (g *Game) drawPanel(screen *ebiten.Image) {
 	y += 36
 
 	// Status line
-	day := Day(g.ticks.Ticks)
 	year := 0
 	if g.ticks.Ticks > 0 {
 		year = int((g.ticks.Ticks-1)/daysPerYear) + 1
@@ -40,7 +39,7 @@ func (g *Game) drawPanel(screen *ebiten.Image) {
 	case g.paused:
 		state = "paused"
 	}
-	drawText(screen, fmt.Sprintf("ticks %d   ·   day %d   ·   year %d", g.ticks.Ticks, day, year), faceBold, x, y, colText)
+	drawText(screen, fmt.Sprintf("ticks %d   ·   day %.0f   ·   year %d", g.ticks.Ticks, g.model.calendar.Day, year), faceBold, x, y, colText)
 	drawTextRight(screen, fmt.Sprintf("%s · %g d/s", state, speeds[g.speed]), faceNormal, x+w, y, colMuted)
 	y += 28
 
@@ -51,9 +50,14 @@ func (g *Game) drawPanel(screen *ebiten.Image) {
 	}
 	y += 10
 
-	y = g.drawCalendar(screen, x, y, w, day)
+	y = g.drawSeries(screen, x, y, w)
 	y += 14
-	y = g.drawPatchInfo(screen, x, y, w, day)
+	switch {
+	case g.hoverColony != nil:
+		y = g.drawColonyInfo(screen, x, y, w, g.hoverColony)
+	default:
+		y = g.drawPatchInfo(screen, x, y, w)
+	}
 
 	help := "Space play/pause · → one day · ↑↓ speed · R new run · click: keep patch · right-click: test nest · double right-click or Esc: remove"
 	help = wrap(help, faceSmall, w)
@@ -121,107 +125,103 @@ func measure(s string) float64 {
 	return w
 }
 
-// drawCalendar draws the flowering calendar and the emergence periods of the bee species for one year.
-func (g *Game) drawCalendar(screen *ebiten.Image, x, y, w float64, day int) float64 {
-	l := g.land
-	drawText(screen, "Flowering through the year", faceBold, x, y, colText)
+// line is one series of a plot.
+type line struct {
+	name   string
+	values []float64
+	format string // for the value today, e.g. "%.2f l"
+	col    color.RGBA
+}
+
+// drawSeries draws the daily model output since the start of the run.
+func (g *Game) drawSeries(screen *ebiten.Image, x, y, w float64) float64 {
+	h := &g.hist
+	drawText(screen, "Model output per day", faceBold, x, y, colText)
 	y += 24
-
-	labelW := 150.0
-	px, pw := x+labelW, w-labelW
-	dayX := func(d float64) float32 { return float32(px + (d-1)/(daysPerYear-1)*pw) }
-
-	series := []struct {
-		name   string
-		values []float64
-		unit   string
-		col    color.RGBA
-	}{
-		{"patches in flower", l.PatchesInFlower, "", colAccent},
-		{"area in flower", l.AreaInFlower, " ha", colSecond},
-	}
-	const plotH = 62.0
-	plotTop := y
-	for _, s := range series {
-		maxV := 0.0
-		for _, v := range s.values {
-			maxV = max(maxV, v)
-		}
-		if maxV == 0 {
-			maxV = 1
-		}
-		top, bottom := y, y+plotH
-		vector.StrokeLine(screen, float32(px), float32(bottom), float32(px+pw), float32(bottom), 1, colBorder, false)
-		fill := withAlpha(s.col, 0.3)
-		for d := 1; d < daysPerYear; d++ {
-			h := float32(s.values[d] / maxV * plotH)
-			vector.DrawFilledRect(screen, dayX(float64(d)), float32(bottom)-h, dayX(float64(d+1))-dayX(float64(d)), h, fill, false)
-		}
-		for d := 2; d <= daysPerYear; d++ {
-			vector.StrokeLine(screen,
-				dayX(float64(d-1)), float32(bottom-s.values[d-1]/maxV*plotH),
-				dayX(float64(d)), float32(bottom-s.values[d]/maxV*plotH), 1.5, s.col, true)
-		}
-		drawText(screen, s.name, faceNormal, x, top+8, colText)
-		cur := ""
-		if day >= 1 {
-			cur = fmt.Sprintf("today %.0f%s", s.values[day], s.unit)
-		}
-		drawText(screen, cur, faceSmall, x, top+28, s.col)
-		drawText(screen, fmt.Sprintf("max %.0f%s", maxV, s.unit), faceSmall, x, top+44, colMuted)
-		y = bottom + 8
-	}
-
-	if day >= 1 {
-		dx := dayX(float64(day))
-		vector.StrokeLine(screen, dx, float32(plotTop), dx, float32(y-8), 1.5, colText, false)
-	}
-
-	// Month ticks
-	months := []string{"J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"}
-	for i, m := range months {
-		d := 1 + float64(i)*daysPerYear/12
-		vector.StrokeLine(screen, dayX(d), float32(y-8), dayX(d), float32(y-4), 1, colMuted, false)
-		drawText(screen, m, faceSmall, float64(dayX(d))+2, y-6, colMuted)
-	}
-	y += 14
-
-	// Bee species: emergence of the hibernated queens, mean ± sd, and SeasonStop.
-	drawText(screen, "Bumblebee species", faceBold, x, y, colText)
-	lx := x + labelW
-	vector.DrawFilledCircle(screen, float32(lx+5), float32(y+9), 4, colBee, true)
-	drawText(screen, "queens emerge", faceSmall, lx+14, y+1, colMuted)
-	lx += 130
-	vector.StrokeLine(screen, float32(lx+5), float32(y+4), float32(lx+5), float32(y+14), 2, colMuted, false)
-	drawText(screen, "season ends", faceSmall, lx+14, y+1, colMuted)
-	y += 22
-	top := y
-	for _, s := range l.Species {
-		name := prettyName(s.Name)
-		drawText(screen, name, faceSmall, x, y-1, colText)
-		cy := float32(y + 8)
-		a := max(s.EmergingDay_mean-s.EmergingDay_sd, 1)
-		b := min(s.EmergingDay_mean+s.EmergingDay_sd, daysPerYear)
-		vector.StrokeLine(screen, dayX(a), cy, dayX(b), cy, 5, withAlpha(colBee, 0.6), false)
-		vector.DrawFilledCircle(screen, dayX(s.EmergingDay_mean), cy, 4, colBee, true)
-		if s.SeasonStop >= 1 && s.SeasonStop <= daysPerYear {
-			vector.StrokeLine(screen, dayX(s.SeasonStop), cy-5, dayX(s.SeasonStop), cy+5, 2, colMuted, false)
-		}
-		y += 18
-	}
-	if len(l.Species) == 0 {
-		y += drawText(screen, "no bee species in this run", faceSmall, x, y, colMuted)
-	}
-
-	if day >= 1 && y > top {
-		dx := dayX(float64(day))
-		vector.StrokeLine(screen, dx, float32(top), dx, float32(y), 1.5, colText, false)
-	}
+	y = g.drawPlot(screen, x, y, w, "Nectar and pollen in the landscape", []line{
+		{"nectar", h.Nectar, "%.2f l", colAccent},
+		{"pollen", h.Pollen, "%.2f kg", colSecond},
+	}, true)
+	y += 10
+	y = g.drawPlot(screen, x, y, w, "Queens and colonies", []line{
+		{"queens hibernating", h.Hibernating, "%.0f", colMuted},
+		{"queens searching a nest", h.Searching, "%.0f", colBee},
+		{"colonies", h.Colonies, "%.0f", colNest},
+	}, false)
 	return y
 }
 
+// drawPlot draws one plot. With ownScale, every line is scaled to its own maximum (different units).
+// The x axis covers at least one year.
+func (g *Game) drawPlot(screen *ebiten.Image, x, y, w float64, title string, lines []line, ownScale bool) float64 {
+	const plotH = 70.0
+	drawText(screen, title, faceNormal, x, y, colText)
+	y += 22
+	labelW := 170.0
+	px, pw := x+labelW, w-labelW
+	n := len(lines[0].values)
+	xmax := max(float64(n-1), daysPerYear)
+	tx := func(t int) float32 { return float32(px + float64(t)/xmax*pw) }
+
+	maxAll := 0.0
+	for _, l := range lines {
+		for _, v := range l.values {
+			maxAll = max(maxAll, v)
+		}
+	}
+	top, bottom := y, y+plotH
+	vector.StrokeLine(screen, float32(px), float32(bottom), float32(px+pw), float32(bottom), 1, colBorder, false)
+	for i, l := range lines {
+		m := maxAll
+		if ownScale {
+			m = 0
+			for _, v := range l.values {
+				m = max(m, v)
+			}
+		}
+		if m == 0 {
+			m = 1
+		}
+		ty := func(v float64) float32 { return float32(bottom - v/m*plotH) }
+		for t := 1; t < len(l.values); t++ {
+			vector.StrokeLine(screen, tx(t-1), ty(l.values[t-1]), tx(t), ty(l.values[t]), 1.5, l.col, true)
+		}
+		// Legend with today's value.
+		ly := top + float64(i)*18
+		vector.DrawFilledRect(screen, float32(x), float32(ly+6), 10, 3, l.col, false)
+		today := 0.0
+		if len(l.values) > 0 {
+			today = l.values[len(l.values)-1]
+		}
+		drawText(screen, fmt.Sprintf("%s  "+l.format, l.name, today), faceSmall, x+16, ly, colText)
+	}
+	if !ownScale {
+		drawTextRight(screen, fmt.Sprintf("max %.0f", maxAll), faceSmall, px+pw, top-20, colMuted)
+	}
+	// Year ticks
+	for yr := daysPerYear; float64(yr) <= xmax; yr += daysPerYear {
+		vector.StrokeLine(screen, tx(yr), float32(bottom-4), tx(yr), float32(bottom+4), 1, colMuted, false)
+	}
+	return bottom + 4
+}
+
+// drawColonyInfo shows the colony under the mouse.
+func (g *Game) drawColonyInfo(screen *ebiten.Image, x, y, w float64, c *colonyView) float64 {
+	vector.StrokeLine(screen, float32(x), float32(y), float32(x+w), float32(y), 1, colBorder, false)
+	y += 10
+	drawHex(screen, x+7, y+10, 7, colNest, colText)
+	drawText(screen, fmt.Sprintf("Colony %d · %s", c.Who, prettyName(c.Species)), faceBold, x+22, y, colText)
+	y += 24
+	text := fmt.Sprintf("Founded on day %.0f (tick %.0f) by a queen that found a nest site here. "+
+		"Within its foraging range of %.0f m: %d foodsource layers, %d flower patches in flower today (white rings).",
+		math.Mod(c.Founded-1, daysPerYear)+1, c.Founded, g.land.ForagingRangeMax_m, c.InRange, len(c.Flowers))
+	y += drawText(screen, wrap(text, faceSmall, w), faceSmall, x, y, colText) + 10
+	note := "The colony does not grow yet: egg laying, brood and foraging come with the next steps of the translation."
+	return y + drawText(screen, wrap(note, faceSmall, w), faceSmall, x, y, colMuted)
+}
+
 // drawPatchInfo shows the selected patch, or the one under the mouse.
-func (g *Game) drawPatchInfo(screen *ebiten.Image, x, y, w float64, day int) float64 {
+func (g *Game) drawPatchInfo(screen *ebiten.Image, x, y, w float64) float64 {
 	p := g.hover
 	if p == nil {
 		p = g.selected
@@ -229,10 +229,9 @@ func (g *Game) drawPatchInfo(screen *ebiten.Image, x, y, w float64, day int) flo
 	vector.StrokeLine(screen, float32(x), float32(y), float32(x+w), float32(y), 1, colBorder, false)
 	y += 10
 	if p == nil {
-		note := "Each circle is one flower patch. The model knows only its position and area, not its shape. " +
-			"Point at a circle to see its plant species."
+		note := "Each circle is one flower patch, each small cell a colony. Point at them for details."
 		if g.nest == nil {
-			note += "\n\nRight-click the map to place a test nest."
+			note += " Right-click the map to place a test nest."
 		} else {
 			n := 0
 			for i := range g.land.Patches {
@@ -241,18 +240,18 @@ func (g *Game) drawPatchInfo(screen *ebiten.Image, x, y, w float64, day int) flo
 				}
 			}
 			note += fmt.Sprintf("\n\nTest nest: %d of %d patches are within reach (centre at most %.0f m away). "+
-				"The stronger a line, the more likely a searching bee finds the patch. "+
-				"Distance counts to the edge of the circle, so large patches are found more easily.",
+				"The stronger a line, the more likely a searching bee finds the patch.",
 				n, len(g.land.Patches), g.land.ForagingRangeMax_m)
 		}
-		note += "\n\nBees and colonies are not translated yet."
+		note += "\n\nTranslated so far: landscape, queens, nest search, colony foundation and the daily flowering. " +
+			"Colonies do not grow yet: brood, foraging and the end of the season follow."
 		return y + drawText(screen, wrap(note, faceSmall, w), faceSmall, x, y, colMuted)
 	}
 
 	vector.StrokeCircle(screen, float32(x+7), float32(y+10), 7, 2.5, p.Colour, true)
 	drawText(screen, fmt.Sprintf("%s · %.2f ha", prettyName(p.PatchType), p.Area_sqm/10000), faceBold, x+22, y, colText)
 	y += 22
-	info := fmt.Sprintf("%d plant species, %d in flower today", len(p.Layers), p.layersInFlower(day))
+	info := fmt.Sprintf("%d plant species, %d in flower today", len(p.Layers), p.layersInFlower(g.model))
 	y += drawText(screen, info, faceSmall, x, y, colMuted) + 4
 	if g.nest != nil {
 		re := g.land.reachFrom(p, g.nest[0], g.nest[1])
@@ -276,6 +275,7 @@ func (g *Game) drawPatchInfo(screen *ebiten.Image, x, y, w float64, day int) flo
 	y += 4
 
 	// Layers with their flowering period, those in flower first.
+	day := g.model.calendar.Day
 	maxRows := int((float64(g.layout.panelRect.Max.Y) - 60 - y) / 16)
 	rows := 0
 	nameW := 170.0
@@ -284,7 +284,7 @@ func (g *Game) drawPatchInfo(screen *ebiten.Image, x, y, w float64, day int) flo
 	for pass := 0; pass < 2; pass++ {
 		for i := range p.Layers {
 			ly := &p.Layers[i]
-			if ly.inFlower(day) != (pass == 0) {
+			if g.model.inFlower(ly.Entity) != (pass == 0) {
 				continue
 			}
 			if rows >= maxRows {
@@ -306,7 +306,7 @@ func (g *Game) drawPatchInfo(screen *ebiten.Image, x, y, w float64, day int) flo
 		}
 	}
 	if day >= 1 {
-		vector.StrokeLine(screen, dayX(float64(day)), float32(y-float64(rows)*16), dayX(float64(day)), float32(y), 1, colText, false)
+		vector.StrokeLine(screen, dayX(day), float32(y-float64(rows)*16), dayX(day), float32(y), 1, colText, false)
 	}
 	if rows < len(p.Layers) {
 		y += drawText(screen, fmt.Sprintf("… %d more", len(p.Layers)-rows), faceSmall, x, y, colMuted)

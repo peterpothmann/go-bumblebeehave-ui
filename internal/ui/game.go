@@ -47,6 +47,9 @@ type Game struct {
 	ticks     *globals.Ticks
 	world     *params.World
 	land      *landscape
+	model     *modelState
+	hist      history
+	colonies  []colonyView
 	finished  bool
 	runErr    error
 	mapImage  *ebiten.Image
@@ -59,6 +62,7 @@ type Game struct {
 	width, height  int
 	layout         layout
 	hover          *flowerPatch // patch under the mouse
+	hoverColony    *colonyView  // colony under the mouse
 	selected       *flowerPatch // clicked patch
 	nest           *[2]float64  // test nest in NetLogo coordinates, nil if none
 	lastRightClick time.Time
@@ -145,6 +149,10 @@ func (g *Game) newRun() (err error) {
 	g.world = ecs.GetResource[params.World](a.World)
 	g.mapSource = filepath.Join(g.cfg.Dir, ecs.GetResource[params.Interface](a.World).MyMap)
 	g.land = newLandscape(a.World, g.cfg.Dir)
+	g.model = newModel(a.World)
+	g.hist = history{}
+	g.colonies = g.model.colonyViews()
+	g.hist.record(g.model, len(g.colonies))
 	g.finished = false
 	g.runErr = nil
 	g.pending = 0
@@ -182,6 +190,8 @@ func (g *Game) step() {
 		g.finished = true
 		g.app.Finalize()
 	}
+	g.colonies = g.model.colonyViews()
+	g.hist.record(g.model, len(g.colonies))
 }
 
 func (g *Game) Update() error {
@@ -227,7 +237,11 @@ func (g *Game) handleInput() {
 	}
 
 	mx, my := ebiten.CursorPosition()
-	g.hover = g.patchAt(float64(mx), float64(my))
+	g.hoverColony = g.colonyAt(float64(mx), float64(my))
+	g.hover = nil
+	if g.hoverColony == nil {
+		g.hover = g.patchAt(float64(mx), float64(my))
+	}
 	if inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft) {
 		for _, b := range g.buttons {
 			if b.contains(mx, my) {

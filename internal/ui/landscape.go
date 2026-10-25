@@ -19,6 +19,7 @@ const daysPerYear = 365
 
 // flowerPatch is one flower patch of the map: a masterpatch with all its foodsource layers.
 type flowerPatch struct {
+	Entity     ecs.Entity // the masterpatch
 	Who        int64
 	X, Y       float64 // NetLogo patch coordinates
 	Radius     float64 // NetLogo patches
@@ -31,25 +32,12 @@ type flowerPatch struct {
 
 // flowerLayer is one foodsource layer: one flower species on one flower patch.
 type flowerLayer struct {
+	Entity            ecs.Entity
 	FlowerSpecies     string
 	RelativeAbundance float64
 	StartDay, StopDay float64
 	NectarMax_myl     float64
 	PollenMax_g       float64
-}
-
-// inFlower mirrors the condition in UpdateFoodsourcesProc: day >= startDay and day < StopDay.
-func (l *flowerLayer) inFlower(day int) bool {
-	d := float64(day)
-	return d >= l.StartDay && d < l.StopDay
-}
-
-// beeSpecies holds the species data the UI shows.
-type beeSpecies struct {
-	Name             string
-	EmergingDay_mean float64
-	EmergingDay_sd   float64
-	SeasonStop       float64
 }
 
 // habitat is one entry of the map legend.
@@ -62,16 +50,11 @@ type habitat struct {
 // landscape is a snapshot of the static model data, taken once after setup.
 type landscape struct {
 	Patches  []flowerPatch
-	Species  []beeSpecies
 	Habitats []habitat
 	Scaling  float64 // NetLogo patches per metre
 
 	ForagingRangeMax_m float64
 	Lambda_detectProb  float64
-
-	// Calendar, index = day of the year (0 unused).
-	PatchesInFlower []float64 // number of flower patches with at least one plant species in flower
-	AreaInFlower    []float64 // area of these flower patches [ha]
 }
 
 func newLandscape(w *ecs.World, dir string) *landscape {
@@ -95,6 +78,7 @@ func newLandscape(w *ecs.World, dir string) *landscape {
 			masters = append(masters, layer.MasterpatchID)
 		}
 		if layer.Masterpatch {
+			p.Entity = query.Entity()
 			p.Who = who.Who
 			p.X, p.Y = pos.X, pos.Y
 			p.Radius = fs.Radius_m * l.Scaling
@@ -103,6 +87,7 @@ func newLandscape(w *ecs.World, dir string) *landscape {
 			p.Area_sqm = fs.Area_sqm
 		}
 		p.Layers = append(p.Layers, flowerLayer{
+			Entity:            query.Entity(),
 			FlowerSpecies:     fs.FlowerSpecies,
 			RelativeAbundance: fs.RelativeAbundance,
 			StartDay:          fs.StartDay,
@@ -137,36 +122,14 @@ func newLandscape(w *ecs.World, dir string) *landscape {
 		})
 	}
 
-	sq := ecs.NewFilter1[comp.Species](w).Query()
-	for sq.Next() {
-		s := sq.Get()
-		l.Species = append(l.Species, beeSpecies{
-			Name:             s.Name,
-			EmergingDay_mean: s.EmergingDay_mean,
-			EmergingDay_sd:   s.EmergingDay_sd,
-			SeasonStop:       s.SeasonStop,
-		})
-	}
-	slices.SortFunc(l.Species, func(a, b beeSpecies) int { return cmp.Compare(a.EmergingDay_mean, b.EmergingDay_mean) })
-
-	l.PatchesInFlower = make([]float64, daysPerYear+1)
-	l.AreaInFlower = make([]float64, daysPerYear+1)
-	for day := 1; day <= daysPerYear; day++ {
-		for i := range l.Patches {
-			p := &l.Patches[i]
-			if p.layersInFlower(day) > 0 {
-				l.PatchesInFlower[day]++
-				l.AreaInFlower[day] += p.Area_sqm / 10000
-			}
-		}
-	}
 	return l
 }
 
-func (p *flowerPatch) layersInFlower(day int) int {
+// layersInFlower counts the layers of the patch that offer nectar or pollen today, as the model sees it.
+func (p *flowerPatch) layersInFlower(m *modelState) int {
 	n := 0
 	for i := range p.Layers {
-		if p.Layers[i].inFlower(day) {
+		if m.inFlower(p.Layers[i].Entity) {
 			n++
 		}
 	}
@@ -195,12 +158,4 @@ func (l *landscape) reachFrom(p *flowerPatch, x, y float64) reach {
 		r.FindProb = math.Exp(l.Lambda_detectProb * r.Edge_m)
 	}
 	return r
-}
-
-// Day mirrors the NetLogo global Day: round (ticks mod 365.00000001).
-// It is 365 at tick 365 and 1 at tick 366.
-func Day(ticks int64) int {
-	t := float64(ticks)
-	m := t - 365.00000001*float64(int64(t/365.00000001))
-	return int(m + 0.5)
 }
