@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -517,7 +518,7 @@ func (g *Game) drawColonyInfo(screen *ebiten.Image, x, y, w float64, c *colonyVi
 
 	text = fmt.Sprintf("Within its foraging range of %.0f m: %d flower patches in flower today (white rings). "+
 		"Its bees know %d of them for nectar (yellow lines) and %d for pollen (blue lines). "+
-		"The more bees know a patch, the stronger the line.",
+		"The more bees know a patch, the stronger the line. The five strongest lines show their number of bees.",
 		g.land.ForagingRangeMax_m, len(c.Flowers), len(c.KnownNectar), len(c.KnownPollen))
 	return y + drawText(screen, wrap(text, faceSmall, w), faceSmall, x, y, colMuted)
 }
@@ -553,6 +554,7 @@ func (g *Game) drawPatchInfo(screen *ebiten.Image, x, y, w float64) float64 {
 	y += 22
 	info := fmt.Sprintf("%d plant species, %d in flower today", len(p.Layers), p.layersInFlower(g.model))
 	y += drawText(screen, info, faceSmall, x, y, colMuted) + 4
+	y = g.drawPatchFood(screen, x, y, w, p)
 	if g.nest != nil {
 		re := g.land.reachFrom(p, g.nest[0], g.nest[1])
 		// Two distances: the centre decides whether the patch is within reach,
@@ -574,12 +576,14 @@ func (g *Game) drawPatchInfo(screen *ebiten.Image, x, y, w float64) float64 {
 	}
 	y += 4
 
-	// Layers with their flowering period, those in flower first.
+	// Layers with their flowering period and what is left today, those in flower first.
 	day := g.model.calendar.Day
-	maxRows := int((float64(g.layout.panelRect.Max.Y) - 60 - y) / 16)
+	maxRows := int((float64(screen.Bounds().Max.Y) - y - 16 - 18) / 16) // room for the heading and "… n more"
 	rows := 0
-	nameW := 170.0
-	bx, bw := x+nameW, w-nameW
+	nameW, leftW := 150.0, 120.0
+	bx, bw := x+nameW, w-nameW-leftW
+	drawTextRight(screen, "left today", faceSmall, x+w, y-2, colMuted)
+	y += 16
 	dayX := func(d float64) float32 { return float32(bx + (d-1)/(daysPerYear-1)*bw) }
 	for pass := 0; pass < 2; pass++ {
 		for i := range p.Layers {
@@ -601,6 +605,10 @@ func (g *Game) drawPatchInfo(screen *ebiten.Image, x, y, w float64) float64 {
 			if b >= a {
 				vector.StrokeLine(screen, dayX(a), cy, dayX(b), cy, 4, withAlpha(c, 0.8), false)
 			}
+			if pass == 0 {
+				l := g.snap.Layers[ly.Entity]
+				drawTextRight(screen, fmt.Sprintf("%.1f ml · %.2f g", l.Nectar_myl/1000, l.Pollen_g), faceSmall, x+w, y, colText)
+			}
 			y += 16
 			rows++
 		}
@@ -612,4 +620,56 @@ func (g *Game) drawPatchInfo(screen *ebiten.Image, x, y, w float64) float64 {
 		y += drawText(screen, fmt.Sprintf("… %d more", len(p.Layers)-rows), faceSmall, x, y, colMuted)
 	}
 	return y
+}
+
+// drawPatchFood shows what the flower patch offers today, how often bees visited it, and which colonies know it.
+func (g *Game) drawPatchFood(screen *ebiten.Image, x, y, w float64, p *flowerPatch) float64 {
+	var nectar, nectarMax, pollen, pollenMax, visitsN, visitsP float64
+	for _, ly := range p.Layers {
+		l := g.snap.Layers[ly.Entity]
+		nectar, pollen = nectar+l.Nectar_myl, pollen+l.Pollen_g
+		visitsN, visitsP = visitsN+l.NectarVisits, visitsP+l.PollenVisits
+		if g.model.inFlower(ly.Entity) || l.Nectar_myl+l.Pollen_g > 0 {
+			nectarMax, pollenMax = nectarMax+ly.NectarMax_myl, pollenMax+ly.PollenMax_g
+		}
+	}
+	lines := []string{}
+	if nectarMax+pollenMax > 0 {
+		lines = append(lines, fmt.Sprintf("Left today: nectar %.1f / %.1f ml · pollen %.2f / %.2f g (refilled each morning)",
+			nectar/1000, nectarMax/1000, pollen, pollenMax))
+	}
+	lines = append(lines, fmt.Sprintf("Bee visits today: %.0f for nectar · %.0f for pollen", visitsN, visitsP))
+
+	// Colonies whose bees know the patch, by species.
+	colonies, beesN, beesP := 0, 0.0, 0.0
+	bySpecies := map[string]int{}
+	for i := range g.snap.Colonies {
+		c := &g.snap.Colonies[i]
+		n, q := c.KnownNectar[p.Entity], c.KnownPollen[p.Entity]
+		if n+q == 0 {
+			continue
+		}
+		colonies++
+		beesN, beesP = beesN+n, beesP+q
+		bySpecies[prettyName(c.Species)]++
+	}
+	if colonies == 0 {
+		lines = append(lines, "No colony's bees know this patch")
+	} else {
+		known := fmt.Sprintf("Known to %d colonies: %.0f bees for nectar (yellow) · %.0f for pollen (blue), numbers: bees",
+			colonies, beesN, beesP)
+		if len(bySpecies) > 1 {
+			names := slices.Sorted(maps.Keys(bySpecies))
+			parts := []string{}
+			for _, n := range names {
+				parts = append(parts, fmt.Sprintf("%s %d", n, bySpecies[n]))
+			}
+			known += " · " + strings.Join(parts, ", ")
+		}
+		lines = append(lines, known)
+	}
+	for _, l := range lines {
+		y += drawText(screen, wrap(l, faceSmall, w), faceSmall, x, y, colText) + 2
+	}
+	return y + 4
 }

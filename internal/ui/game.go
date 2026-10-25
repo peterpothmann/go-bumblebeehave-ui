@@ -195,7 +195,7 @@ func (g *Game) newRun() (err error) {
 	g.colHist = map[int64]*colonyHistory{}
 	g.speciesColour = speciesColours(a.World)
 	g.seasons = speciesSeasons(a.World)
-	g.snap = g.model.read()
+	g.snap = g.model.read(nil)
 	g.hist.record(&g.snap, g.model)
 	recordColonies(g.colHist, &g.snap, g.ticks.Ticks)
 	g.finished = false
@@ -241,7 +241,7 @@ func (g *Game) step() {
 		g.land = newLandscape(g.app.World, g.cfg.Dir)
 		g.hover, g.selected = nil, nil
 	}
-	g.snap = g.model.read()
+	g.snap = g.model.read(&g.snap)
 	g.hist.record(&g.snap, g.model)
 	recordColonies(g.colHist, &g.snap, g.ticks.Ticks)
 }

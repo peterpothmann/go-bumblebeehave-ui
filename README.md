@@ -14,7 +14,8 @@ gobees is translated step by step. The UI shows what is translated so far:
   * its foraging range and the flower patches in flower within it (white rings), as the model lists them
     (`FoodsourcesInFlowerAndRangeProc`),
   * lines to the patches its bees know for nectar (yellow) and pollen (blue) (`KnownMasterpatchesNectarList`,
-    `KnownMasterpatchesPollenList`). The more bees know a patch, the stronger the line,
+    `KnownMasterpatchesPollenList`). The more bees know a patch, the wider and more opaque the line; the five
+    strongest lines show their number of bees,
   * its brood, adults and stores, and its life so far: foundation, first workers, young queens, male eggs and the
     competition point, sorted by date.
 
@@ -43,7 +44,12 @@ gobees is translated step by step. The UI shows what is translated so far:
   centre). Patches out of reach fade out. Lines run to the edge of each reachable patch in flower: the stronger the
   line, the more likely a searching bee finds the patch (`exp(Lambda_detectProb × distance to the edge)`, as in
   `DetectionProbREP`). The UI computes this itself, because the test nest is not part of the model.
-* **Patch info:** point at or click a patch to see its plant species and their flowering periods.
+* **Patch info:** point at or click a patch to see its plant species and their flowering periods, the nectar and
+  pollen left at the end of the day (the plants refill both every morning, `UpdateFoodsourcesProc`), the bee visits
+  of the day (difference of `CumulNectarVisits` and `CumulPollenVisits` to the day before) and lines to the colonies
+  whose bees know the patch for nectar (yellow) or pollen (blue), drawn like the colony lines (width and the five
+  numbers show where most bees come from). The model does not record which colony visited a
+  patch, only which patches the bees know: they fly only to known patches or find new ones on search flights.
 * **How the model works:** the button opens a second window with a schematic animation of the processes in
   BEE-STEWARD, in two views. "A year": hibernation, emergence, nest search, colony growth, males and new queens,
   season end. "A day": the activity loop over the bees' personal times, the task choice by stimulus and threshold,

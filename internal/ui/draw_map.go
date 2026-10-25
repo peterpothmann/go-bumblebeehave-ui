@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
 	"image"
 	"image/color"
@@ -71,6 +72,8 @@ func (g *Game) drawMap(full *ebiten.Image) {
 	}
 	if hc != nil {
 		g.drawKnownPatches(screen, hc)
+	} else if p := g.focusPatch(); p != nil {
+		g.drawPatchVisitors(screen, p)
 	}
 	g.drawBadgers(screen)
 	g.drawColonies(screen)
@@ -139,37 +142,95 @@ func (g *Game) isSelected(who int64) bool {
 	return g.selColony != nil && g.selColony.Last.Who == who
 }
 
-// drawKnownPatches draws a line from the colony under the mouse to every flower patch its bees know as a
-// nectar source (yellow) or pollen source (blue). The more bees know a patch, the stronger the line.
+// flow is a line from (x0, y0) to (x1, y1) for n bees, all in screen pixels.
+type flow struct {
+	x0, y0, x1, y1 float64
+	n              float64
+	col            color.RGBA
+	side           float64 // -1 or 1: nectar and pollen lines between the same two places run side by side
+}
+
+// flowOrder sorts flows by the number of bees, then by their end and side. The full order matters: the flows
+// come from maps with a random order, and lines with equal numbers would otherwise swap places and labels from
+// frame to frame (flicker).
+func flowOrder(a, b flow) int {
+	return cmp.Or(cmp.Compare(a.n, b.n), cmp.Compare(a.x1, b.x1), cmp.Compare(a.y1, b.y1), cmp.Compare(a.side, b.side))
+}
+
+// drawFlows draws the lines. Width and opacity grow with the number of bees, relative to the strongest line, so
+// the main sources stand out. The strongest lines lie on top, the five strongest show their number of bees.
+func drawFlows(screen *ebiten.Image, flows []flow) {
+	most := 0.0
+	for _, f := range flows {
+		most = max(most, f.n)
+	}
+	slices.SortFunc(flows, flowOrder)
+	for _, f := range flows {
+		d := math.Hypot(f.x1-f.x0, f.y1-f.y0)
+		if d == 0 || f.n == 0 {
+			continue
+		}
+		rel := f.n / most
+		width := 1 + 7*rel
+		off := f.side * (width/2 + 0.5)
+		ox, oy := -(f.y1-f.y0)/d*off, (f.x1-f.x0)/d*off
+		vector.StrokeLine(screen, float32(f.x0+ox), float32(f.y0+oy), float32(f.x1+ox), float32(f.y1+oy),
+			float32(width), withAlpha(f.col, 0.35+0.6*rel), true)
+	}
+	for i := len(flows) - 1; i >= 0 && i >= len(flows)-5; i-- {
+		f := flows[i]
+		if f.n == 0 {
+			break
+		}
+		label := fmt.Sprintf("%.0f", f.n)
+		lw, lh := measureFace(label, faceSmall)
+		lx, ly := f.x0+0.7*(f.x1-f.x0)-lw/2, f.y0+0.7*(f.y1-f.y0)-lh/2
+		vector.DrawFilledRect(screen, float32(lx-3), float32(ly-1), float32(lw+6), float32(lh+2), withAlpha(colPanel, 0.85), false)
+		drawText(screen, label, faceSmall, lx, ly-1, f.col)
+	}
+}
+
+// drawKnownPatches draws a line from the colony to every flower patch its bees know as a nectar source (yellow)
+// or pollen source (blue): where its bees fly to.
 func (g *Game) drawKnownPatches(screen *ebiten.Image, c *colonyView) {
 	cx, cy := g.layout.toScreen(c.X, c.Y)
-	most := 0.0
-	for _, n := range c.KnownNectar {
-		most = max(most, n)
-	}
-	for _, n := range c.KnownPollen {
-		most = max(most, n)
-	}
+	flows := []flow{}
 	for _, k := range []struct {
-		known  map[ecs.Entity]float64
-		col    color.RGBA
-		offset float64 // pixels to the side, so nectar and pollen lines to the same patch stay apart
-	}{{c.KnownNectar, colAccent, -1.5}, {c.KnownPollen, colSecond, 1.5}} {
+		known map[ecs.Entity]float64
+		col   color.RGBA
+		side  float64
+	}{{c.KnownNectar, colAccent, -1}, {c.KnownPollen, colSecond, 1}} {
 		for e, n := range k.known {
-			p := g.land.patch(e)
-			if p == nil {
-				continue
+			if p := g.land.patch(e); p != nil {
+				px, py := g.layout.toScreen(p.X, p.Y)
+				flows = append(flows, flow{cx, cy, px, py, n, k.col, k.side})
 			}
-			px, py := g.layout.toScreen(p.X, p.Y)
-			d := math.Hypot(px-cx, py-cy)
-			if d == 0 {
-				continue
-			}
-			ox, oy := -(py-cy)/d*k.offset, (px-cx)/d*k.offset
-			width := float32(1 + 3*n/most)
-			vector.StrokeLine(screen, float32(cx+ox), float32(cy+oy), float32(px+ox), float32(py+oy), width, withAlpha(k.col, 0.85), true)
 		}
 	}
+	drawFlows(screen, flows)
+}
+
+// focusPatch is the flower patch under the mouse, else the clicked one.
+func (g *Game) focusPatch() *flowerPatch {
+	if g.hover != nil {
+		return g.hover
+	}
+	return g.selected
+}
+
+// drawPatchVisitors draws a line from a flower patch to every colony whose bees know it as a nectar source
+// (yellow) or pollen source (blue): where its bees come from.
+func (g *Game) drawPatchVisitors(screen *ebiten.Image, p *flowerPatch) {
+	px, py := g.layout.toScreen(p.X, p.Y)
+	flows := []flow{}
+	for i := range g.snap.Colonies {
+		c := &g.snap.Colonies[i]
+		cx, cy := g.layout.toScreen(c.X, c.Y)
+		flows = append(flows,
+			flow{px, py, cx, cy, c.KnownNectar[p.Entity], colAccent, -1},
+			flow{px, py, cx, cy, c.KnownPollen[p.Entity], colSecond, 1})
+	}
+	drawFlows(screen, flows)
 }
 
 // badgerRange_m is the foraging range of a badger in BadgersOnTheProwlProc [BADG].

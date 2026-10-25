@@ -23,6 +23,7 @@ type modelState struct {
 	states   *ecs.Map1[comp.FoodsourceState]
 	bees     *ecs.Filter2[comp.Bee, comp.Forager]
 	colonies *ecs.Filter6[comp.Who, comp.Position, comp.Colony, comp.ColonyStores, comp.ColonyCounts, comp.ColonyRange]
+	layers   *ecs.Filter1[comp.FoodsourceState]
 	badgers  *ecs.Filter2[comp.Position, comp.Badger]
 }
 
@@ -35,6 +36,7 @@ func newModel(w *ecs.World) *modelState {
 		bees:     ecs.NewFilter2[comp.Bee, comp.Forager](w),
 		colonies: ecs.NewFilter6[comp.Who, comp.Position, comp.Colony, comp.ColonyStores, comp.ColonyCounts, comp.ColonyRange](w),
 		badgers:  ecs.NewFilter2[comp.Position, comp.Badger](w),
+		layers:   ecs.NewFilter1[comp.FoodsourceState](w),
 	}
 }
 
@@ -93,11 +95,31 @@ type snapshot struct {
 	Energy   float64            // energy stores of all colonies [kJ]
 	Pollen   float64            // pollen stores of all colonies [g]
 	index    map[ecs.Entity]int // colony entity -> index in Colonies
+	Layers   map[ecs.Entity]layerDay
 }
 
-// read collects the snapshot. It runs once per simulated day.
-func (m *modelState) read() snapshot {
-	s := snapshot{index: map[ecs.Entity]int{}}
+// layerDay is the state of a foodsource layer at the end of the day. UpdateFoodsourcesProc fills nectar and
+// pollen up to their maximum every morning [UFS], foraging takes from them during the day.
+type layerDay struct {
+	Nectar_myl, Pollen_g       float64 // left at the end of the day
+	NectarVisits, PollenVisits float64 // bee visits today: the difference of the cumulative counters to yesterday
+	cumulNectar, cumulPollen   float64 // CumulNectarVisits, CumulPollenVisits
+}
+
+// read collects the snapshot. It runs once per simulated day. prev is the snapshot of the day before, nil on
+// the first day.
+func (m *modelState) read(prev *snapshot) snapshot {
+	s := snapshot{index: map[ecs.Entity]int{}, Layers: map[ecs.Entity]layerDay{}}
+	lq := m.layers.Query()
+	for lq.Next() {
+		st := lq.Get()
+		d := layerDay{Nectar_myl: st.Nectar_myl, Pollen_g: st.Pollen_g, cumulNectar: st.CumulNectarVisits, cumulPollen: st.CumulPollenVisits}
+		if prev != nil {
+			y := prev.Layers[lq.Entity()]
+			d.NectarVisits, d.PollenVisits = visitsToday(st.CumulNectarVisits, y.cumulNectar), visitsToday(st.CumulPollenVisits, y.cumulPollen)
+		}
+		s.Layers[lq.Entity()] = d
+	}
 	q := m.colonies.Query()
 	for q.Next() {
 		who, pos, c, st, _, rng := q.Get()
@@ -143,6 +165,15 @@ func (m *modelState) read() snapshot {
 		s.Badgers = append(s.Badgers, [2]float64{pos.X, pos.Y})
 	}
 	return s
+}
+
+// visitsToday returns the visits of today from the cumulative counter of today and yesterday. The counters are
+// reset on 1 January if CumulVisitsOnlyLastYear? is on [SEAS]: then today's counter holds today's visits.
+func visitsToday(cumul, yesterday float64) float64 {
+	if cumul < yesterday {
+		return cumul
+	}
+	return cumul - yesterday
 }
 
 func (n *beeCounts) add(b *comp.Bee) {
