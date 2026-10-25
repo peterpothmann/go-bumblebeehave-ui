@@ -394,13 +394,10 @@ func (g *Game) drawParams(screen *ebiten.Image, x, y, w, bottom float64) {
 		note = fmt.Sprintf("%d changed (yellow). Every change starts a new run. To import a parameter file, "+
 			"drag it onto the window.", n)
 	}
-	noteW := w
-	if n > 0 {
-		label := "Back to defaults"
-		bw := measure(label) + 20
-		noteW = w - bw - 12
-		g.addButton(screen, image.Rect(int(x+w-bw), int(y-2), int(x+w), int(y+24)), label, g.restoreDefaults, faceSmall)
-	}
+	label := "Back to defaults"
+	bw := measure(label) + 20
+	noteW := w - bw - 12
+	g.addButton(screen, image.Rect(int(x+w-bw), int(y-2), int(x+w), int(y+24)), label, g.restoreDefaults, faceSmall)
 	y += drawText(screen, wrap(note, faceSmall, noteW), faceSmall, x, y, colMuted) + 4
 	if g.importErr != "" {
 		y += drawText(screen, wrap("Import failed: "+g.importErr, faceSmall, w), faceSmall, x, y, colError) + 4
