@@ -702,7 +702,7 @@ func (g *Game) drawPatchFood(screen *ebiten.Image, x, y, w float64, p *flowerPat
 	if colonies == 0 {
 		lines = append(lines, "No colony's bees know this patch")
 	} else {
-		known := fmt.Sprintf("Known to %d colonies: %.0f bees for nectar (yellow) · %.0f for pollen (blue), numbers: bees",
+		known := fmt.Sprintf("Known to %d colonies: %.0f bees for nectar (yellow) · %.0f for pollen (blue)",
 			colonies, beesN, beesP)
 		if len(bySpecies) > 1 {
 			names := slices.Sorted(maps.Keys(bySpecies))

@@ -70,15 +70,17 @@ func (g *Game) drawMap(full *ebiten.Image) {
 	if g.nest != nil {
 		g.drawSearchLines(screen)
 	}
+	var labels []mapLabel // drawn last, on top of everything
 	if hc != nil {
-		g.drawKnownPatches(screen, hc)
+		labels = g.drawKnownPatches(screen, hc)
 	} else if p := g.focusPatch(); p != nil {
-		g.drawPatchVisitors(screen, p)
+		labels = g.drawPatchVisitors(screen, p)
 	}
 	g.drawBadgers(screen)
 	g.drawColonies(screen)
 	g.drawLegend(screen)
 	g.drawScaleBar(screen)
+	drawLabels(screen, labels)
 }
 
 // colonyRadius is the radius of the honeycomb cell of a colony on the map [screen pixels]. It grows with the
@@ -177,22 +179,82 @@ func drawFlows(screen *ebiten.Image, flows []flow) {
 		vector.StrokeLine(screen, float32(f.x0+ox), float32(f.y0+oy), float32(f.x1+ox), float32(f.y1+oy),
 			float32(width), withAlpha(f.col, 0.35+0.6*rel), true)
 	}
+}
+
+// flowLabels returns the labels of the five strongest flows: their number of bees, placed on their line.
+func flowLabels(flows []flow) []mapLabel {
+	out := []mapLabel{}
 	for i := len(flows) - 1; i >= 0 && i >= len(flows)-5; i-- {
 		f := flows[i]
 		if f.n == 0 {
 			break
 		}
-		label := fmt.Sprintf("%.0f", f.n)
-		lw, lh := measureFace(label, faceSmall)
-		lx, ly := f.x0+0.7*(f.x1-f.x0)-lw/2, f.y0+0.7*(f.y1-f.y0)-lh/2
-		vector.DrawFilledRect(screen, float32(lx-3), float32(ly-1), float32(lw+6), float32(lh+2), withAlpha(colPanel, 0.85), false)
-		drawText(screen, label, faceSmall, lx, ly-1, f.col)
+		out = append(out, mapLabel{x0: f.x0, y0: f.y0, x1: f.x1, y1: f.y1, text: beesText(f.n), col: f.col})
 	}
+	return out
+}
+
+// beesText is a number of bees, e.g. "1 bee", "25 bees".
+func beesText(n float64) string {
+	if n == 1 {
+		return "1 bee"
+	}
+	return fmt.Sprintf("%.0f bees", n)
+}
+
+// mapLabel is a text on a line of the map from (x0, y0) to (x1, y1).
+type mapLabel struct {
+	x0, y0, x1, y1 float64
+	text           string
+	col            color.RGBA
+}
+
+// drawLabels draws the labels on top of everything, where placeLabels puts them.
+func drawLabels(screen *ebiten.Image, labels []mapLabel) {
+	for i, r := range placeLabels(labels) {
+		fillRect(screen, r, withAlpha(colPanel, 0.9))
+		drawText(screen, labels[i].text, faceSmall, float64(r.Min.X)+3, float64(r.Min.Y), labels[i].col)
+	}
+}
+
+// placeLabels returns the box of every label. Each label takes the first place along its line where it does not
+// cover a label placed before; if there is none, it moves below until it is free.
+func placeLabels(labels []mapLabel) []image.Rectangle {
+	placed := []image.Rectangle{}
+	free := func(r image.Rectangle) bool {
+		for _, p := range placed {
+			if r.Overlaps(p.Inset(-2)) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, l := range labels {
+		lw, lh := measureFace(l.text, faceSmall)
+		rectAt := func(t, dy float64) image.Rectangle {
+			cx, cy := l.x0+t*(l.x1-l.x0), l.y0+t*(l.y1-l.y0)+dy
+			return image.Rect(int(cx-lw/2-3), int(cy-lh/2-1), int(cx+lw/2+3), int(cy+lh/2+1))
+		}
+		r, found := image.Rectangle{}, false
+		for _, t := range []float64{0.7, 0.55, 0.85, 0.4, 0.95, 0.3, 0.2} {
+			if c := rectAt(t, 0); free(c) {
+				r, found = c, true
+				break
+			}
+		}
+		for dy := lh + 4; !found; dy += lh + 4 {
+			if c := rectAt(0.7, dy); free(c) {
+				r, found = c, true
+			}
+		}
+		placed = append(placed, r)
+	}
+	return placed
 }
 
 // drawKnownPatches draws a line from the colony to every flower patch its bees know as a nectar source (yellow)
 // or pollen source (blue): where its bees fly to.
-func (g *Game) drawKnownPatches(screen *ebiten.Image, c *colonyView) {
+func (g *Game) drawKnownPatches(screen *ebiten.Image, c *colonyView) []mapLabel {
 	cx, cy := g.layout.toScreen(c.X, c.Y)
 	flows := []flow{}
 	for _, k := range []struct {
@@ -208,6 +270,7 @@ func (g *Game) drawKnownPatches(screen *ebiten.Image, c *colonyView) {
 		}
 	}
 	drawFlows(screen, flows)
+	return flowLabels(flows)
 }
 
 // focusPatch is the flower patch under the mouse, else the clicked one.
@@ -220,7 +283,7 @@ func (g *Game) focusPatch() *flowerPatch {
 
 // drawPatchVisitors draws a line from a flower patch to every colony whose bees know it as a nectar source
 // (yellow) or pollen source (blue): where its bees come from.
-func (g *Game) drawPatchVisitors(screen *ebiten.Image, p *flowerPatch) {
+func (g *Game) drawPatchVisitors(screen *ebiten.Image, p *flowerPatch) []mapLabel {
 	px, py := g.layout.toScreen(p.X, p.Y)
 	flows := []flow{}
 	for i := range g.shown().Colonies {
@@ -231,6 +294,7 @@ func (g *Game) drawPatchVisitors(screen *ebiten.Image, p *flowerPatch) {
 			flow{px, py, cx, cy, c.KnownPollen[p.Entity], colSecond, 1})
 	}
 	drawFlows(screen, flows)
+	return flowLabels(flows)
 }
 
 // badgerRange_m is the foraging range of a badger in BadgersOnTheProwlProc [BADG].
@@ -325,6 +389,10 @@ func (g *Game) drawLegend(screen *ebiten.Image) {
 	if cuckoos {
 		rows++
 	}
+	flows := g.focusColony() != nil || g.focusPatch() != nil // lines between colonies and patches are shown
+	if flows {
+		rows++
+	}
 	box := image.Rect(int(x-8), int(y-6), int(x-8)+340, int(y-6)+rows*19+16)
 	if image.Pt(ebiten.CursorPosition()).In(box) {
 		return // hidden while the mouse is on it, so the colonies and patches below can be reached
@@ -362,6 +430,21 @@ func (g *Game) drawLegend(screen *ebiten.Image) {
 	if g.nest != nil {
 		vector.DrawFilledCircle(screen, float32(x+6), float32(y+9), 5, colBee, true)
 		drawText(screen, "test nest (double right-click removes it)", faceSmall, x+18, y, colText)
+		y += 19
+	}
+	if flows {
+		// One entry: a yellow and a blue line as icon, "nectar" and "pollen" in their colour.
+		vector.StrokeLine(screen, float32(x), float32(y+6), float32(x+12), float32(y+6), 2.5, colAccent, true)
+		vector.StrokeLine(screen, float32(x), float32(y+12), float32(x+12), float32(y+12), 2.5, colSecond, true)
+		tx := x + 18
+		for _, part := range []struct {
+			text string
+			col  color.RGBA
+		}{{"living bees that know the patch for ", colText}, {"nectar", colAccent}, {" / ", colText}, {"pollen", colSecond}} {
+			drawText(screen, part.text, faceSmall, tx, y, part.col)
+			w, _ := measureFace(part.text, faceSmall)
+			tx += w
+		}
 	}
 }
 

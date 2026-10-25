@@ -21,3 +21,20 @@ func TestFlowOrderStable(t *testing.T) {
 		}
 	}
 }
+
+// TestPlaceLabels: labels on the same spot, as for the nectar and pollen line to the same patch, do not cover
+// each other.
+func TestPlaceLabels(t *testing.T) {
+	labels := []mapLabel{}
+	for range 5 {
+		labels = append(labels, mapLabel{x0: 100, y0: 100, x1: 130, y1: 100, text: "25 bees"})
+	}
+	rs := placeLabels(labels)
+	for i := range rs {
+		for j := i + 1; j < len(rs); j++ {
+			if rs[i].Overlaps(rs[j]) {
+				t.Errorf("labels %d and %d overlap: %v %v", i, j, rs[i], rs[j])
+			}
+		}
+	}
+}
