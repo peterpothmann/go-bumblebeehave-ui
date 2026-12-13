@@ -1,15 +1,15 @@
-// Command gobees-ui is a graphical user interface for gobees, the Go port of BEE-STEWARD.
+// Command go-bumblebeehave-ui is a graphical user interface for go-Bumble-BEEHAVE, the Go port of Bumble-BEEHAVE (BEE-STEWARD version).
 package main
 
 import (
 	"flag"
 	"log"
 
-	"github.com/peterpothmann/gobees-ui/internal/ui"
+	"github.com/peterpothmann/go-bumblebeehave-ui/internal/ui"
 )
 
 func main() {
-	dir := flag.String("dir", "../gobees/netlogo", "directory of the NetLogo input files")
+	dir := flag.String("dir", "../go-bumblebeehave/netlogo", "directory of the NetLogo input files")
 	file := flag.String("p", "_SYSTEM_Example_Farm_Parameters.csv", "parameter file, relative to -dir")
 	seed := flag.Int64("seed", 0, "random seed, 0 means random (NetLogo: RAND_SEED)")
 	days := flag.Int("days", 365, "maximum number of days to run, <= 0 means no limit")

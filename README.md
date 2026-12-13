@@ -1,14 +1,14 @@
-# gobees-ui
+# go-Bumble-BEEHAVE-ui
 
-Graphical user interface for [gobees](https://github.com/peterpothmann/gobees), the Go port of the
-BEE-STEWARD bumblebee model (NetLogo). Built with [Ebitengine](https://ebitengine.org), like
+Graphical user interface for [go-Bumble-BEEHAVE](https://github.com/peterpothmann/go-bumblebeehave), the Go port of the
+bumblebee model Bumble-BEEHAVE (NetLogo) in its BEE-STEWARD version. Built with [Ebitengine](https://ebitengine.org), like
 [beecs-ui](https://github.com/mlange-42/beecs-ui).
 
-![gobees-ui screenshot](docs/screenshot.png)
+![go-Bumble-BEEHAVE-ui screenshot](docs/screenshot.png)
 
 ## Status
 
-gobees is translated step by step. The UI shows what is translated so far:
+go-Bumble-BEEHAVE is translated step by step. The UI shows what is translated so far:
 
 * **Map:** the map image with one circle per flower patch. The model knows only the position and area of a
   patch, not its shape, so each patch is a circle of the same area. The outline has the habitat colour of the map,
@@ -33,15 +33,15 @@ Bees, colonies and the nectar and pollen dynamics are not translated yet. A run 
 
 ## Usage
 
-gobees is not yet published as a Go module. `go.mod` expects it next to this repository:
+go-Bumble-BEEHAVE is not yet published as a Go module. `go.mod` expects it next to this repository:
 
 ```
 01-projects/
-  gobees/      (module "gobees" in gobees/go, NetLogo input files in gobees/netlogo)
-  gobees-ui/
+  go-bumblebeehave/      (module "go-bumblebeehave" in go-bumblebeehave/go, NetLogo input files in go-bumblebeehave/netlogo)
+  go-bumblebeehave-ui/
 ```
 
-Run from the `gobees-ui` folder:
+Run from the `go-bumblebeehave-ui` folder:
 
 ```
 go run .
@@ -51,7 +51,7 @@ Options:
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `-dir` | `../gobees/netlogo` | directory of the NetLogo input files |
+| `-dir` | `../go-bumblebeehave/netlogo` | directory of the NetLogo input files |
 | `-p` | `_SYSTEM_Example_Farm_Parameters.csv` | parameter file, relative to `-dir` |
 | `-seed` | `0` | random seed, 0 means random (NetLogo: `RAND_SEED`) |
 | `-days` | `365` | maximum number of days, <= 0 means no limit |
