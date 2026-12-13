@@ -20,8 +20,7 @@ func (g *Game) drawPanel(screen *ebiten.Image) {
 	w := float64(r.Dx() - 2*pad)
 	y := float64(r.Min.Y + pad)
 
-	drawText(screen, "gobees", faceTitle, x, y, colText)
-	drawText(screen, "BEE-STEWARD in Go", faceSmall, x+86, y+8, colMuted)
+	drawText(screen, "go-Bumble-BEEHAVE", faceTitle, x, y, colText)
 	titleY := y
 	y += 36
 

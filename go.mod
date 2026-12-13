@@ -1,4 +1,4 @@
-module github.com/peterpothmann/gobees-ui
+module github.com/peterpothmann/go-bumblebeehave-ui
 
 go 1.26.5
 
@@ -6,7 +6,7 @@ require (
 	github.com/hajimehoshi/ebiten/v2 v2.8.6
 	github.com/mlange-42/ark v0.8.3
 	github.com/mlange-42/ark-tools v0.3.1
-	gobees v0.0.0
+	go-bumblebeehave v0.0.0
 	golang.org/x/image v0.38.0
 )
 
@@ -21,4 +21,4 @@ require (
 	golang.org/x/text v0.35.0 // indirect
 )
 
-replace gobees => ../gobees/go
+replace go-bumblebeehave => ../go-bumblebeehave/go

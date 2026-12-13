@@ -6,7 +6,7 @@ import (
 	"image/color"
 	"strings"
 
-	"gobees/params"
+	"go-bumblebeehave/params"
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/text/v2"

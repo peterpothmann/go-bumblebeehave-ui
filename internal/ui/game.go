@@ -1,4 +1,4 @@
-// Package ui implements the gobees user interface with Ebitengine.
+// Package ui implements the go-Bumble-BEEHAVE user interface with Ebitengine.
 package ui
 
 import (
@@ -12,9 +12,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"gobees/globals"
-	"gobees/model"
-	"gobees/params"
+	"go-bumblebeehave/globals"
+	"go-bumblebeehave/model"
+	"go-bumblebeehave/params"
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
@@ -82,7 +82,7 @@ func Run(cfg Config) error {
 		g.step()
 	}
 
-	ebiten.SetWindowTitle("gobees")
+	ebiten.SetWindowTitle("go-Bumble-BEEHAVE")
 	ebiten.SetWindowSize(1440, 860)
 	ebiten.SetWindowResizingMode(ebiten.WindowResizingModeEnabled)
 	err := ebiten.RunGame(g)
