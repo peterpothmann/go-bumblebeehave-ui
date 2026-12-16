@@ -1,4 +1,4 @@
-// Package ui implements the go-Bumble-BEEHAVE user interface with Ebitengine.
+// Package ui implements the GO-BumbleBEEHAVE user interface with Ebitengine.
 package ui
 
 import (
@@ -82,7 +82,7 @@ func Run(cfg Config) error {
 		g.step()
 	}
 
-	ebiten.SetWindowTitle("go-Bumble-BEEHAVE")
+	ebiten.SetWindowTitle("GO-BumbleBEEHAVE")
 	ebiten.SetWindowSize(1440, 860)
 	ebiten.SetWindowResizingMode(ebiten.WindowResizingModeEnabled)
 	err := ebiten.RunGame(g)

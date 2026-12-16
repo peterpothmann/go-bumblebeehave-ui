@@ -1,14 +1,14 @@
-# go-Bumble-BEEHAVE-ui
+# GO-BumbleBEEHAVE-ui
 
-Graphical user interface for [go-Bumble-BEEHAVE](https://github.com/peterpothmann/go-bumblebeehave), the Go port of the
+Graphical user interface for [GO-BumbleBEEHAVE](https://github.com/peterpothmann/go-bumblebeehave), the Go port of the
 bumblebee model Bumble-BEEHAVE (NetLogo) in its BEE-STEWARD version. Built with [Ebitengine](https://ebitengine.org), like
 [beecs-ui](https://github.com/mlange-42/beecs-ui).
 
-![go-Bumble-BEEHAVE-ui screenshot](docs/screenshot.png)
+![GO-BumbleBEEHAVE-ui screenshot](docs/screenshot.png)
 
 ## Status
 
-go-Bumble-BEEHAVE is translated step by step. The UI shows what is translated so far:
+GO-BumbleBEEHAVE is translated step by step. The UI shows what is translated so far:
 
 * **Map:** the map image with one circle per flower patch. The model knows only the position and area of a
   patch, not its shape, so each patch is a circle of the same area. The outline has the habitat colour of the map,
@@ -33,7 +33,7 @@ Bees, colonies and the nectar and pollen dynamics are not translated yet. A run 
 
 ## Usage
 
-go-Bumble-BEEHAVE is not yet published as a Go module. `go.mod` expects it next to this repository:
+GO-BumbleBEEHAVE is not yet published as a Go module. `go.mod` expects it next to this repository:
 
 ```
 01-projects/

@@ -1,4 +1,4 @@
-// Command go-bumblebeehave-ui is a graphical user interface for go-Bumble-BEEHAVE, the Go port of Bumble-BEEHAVE (BEE-STEWARD version).
+// Command go-bumblebeehave-ui is a graphical user interface for GO-BumbleBEEHAVE, the Go port of Bumble-BEEHAVE (BEE-STEWARD version).
 package main
 
 import (

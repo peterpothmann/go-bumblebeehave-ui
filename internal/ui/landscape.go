@@ -185,7 +185,7 @@ type reach struct {
 //
 // For display only. It mirrors the range condition of PatchesInRangeProc [PRNG-01] (patch centre within
 // ForagingRangeMax_m) and DetectionProbREP (exp(Lambda_detectProb * distance to the patch edge)).
-// Replace with the go-Bumble-BEEHAVE functions once steps 3 and 6 are translated.
+// Replace with the GO-BumbleBEEHAVE functions once steps 3 and 6 are translated.
 func (l *landscape) reachFrom(p *flowerPatch, x, y float64) reach {
 	d := math.Hypot(p.X-x, p.Y-y)
 	r := reach{Centre_m: d / l.Scaling}
